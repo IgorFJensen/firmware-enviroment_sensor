@@ -7,6 +7,7 @@
 #include "openthread/instance.h"
 #include "openthread/logging.h"
 #include "openthread/tasklet.h"
+#include "openthread/platform/radio.h"
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_netif.h"
@@ -68,6 +69,17 @@ static void openthread_state_changed_cb(otChangedFlags flags, void *ctx)
     }
 }
 
+/*
+ * Potencia de transmissao do radio Thread (802.15.4), em dBm.
+ * Em +20 dBm (padrao do ESP32-C6) cada transmissao puxa um pico de corrente
+ * de centenas de mA. Com a alimentacao da placa (diodo + LDO, e a bateria
+ * direto pelo D7 quando o boost do IP5306 esta desligado) esses picos
+ * derrubam o 3V3 e disparam o brownout. 10 dBm ainda cobre um comodo.
+ */
+#ifndef OT_TX_POWER_DBM
+#define OT_TX_POWER_DBM 10
+#endif
+
 void ot_task_worker(void *aContext)
 {
     // Agora o compilador reconhece essas macros porque estão no system_init.h
@@ -78,6 +90,14 @@ void ot_task_worker(void *aContext)
     };
 
     ESP_ERROR_CHECK(esp_openthread_init(&config));
+
+    {
+        const otError txe = otPlatRadioSetTransmitPower(esp_openthread_get_instance(), OT_TX_POWER_DBM);
+        int8_t txp = 0;
+        otPlatRadioGetTransmitPower(esp_openthread_get_instance(), &txp);
+        ESP_LOGI("OT_INIT", "Potencia TX Thread: %d dBm (%s)", (int)txp,
+                 txe == OT_ERROR_NONE ? "ok" : "falha ao ajustar");
+    }
 
 #if CONFIG_OPENTHREAD_LOG_LEVEL_DYNAMIC
     (void)otLoggingSetLevel(CONFIG_LOG_DEFAULT_LEVEL);
