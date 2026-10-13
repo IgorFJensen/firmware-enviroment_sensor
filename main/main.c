@@ -13,6 +13,7 @@
 #include "esp_vfs_eventfd.h"
 #include "nvs_flash.h"
 #include "esp_sleep.h"
+#include "esp_system.h"
 #include "driver/i2c_master.h"
 #include "driver/gpio.h"
 
@@ -49,6 +50,22 @@ void app_main(void)
             ESP_LOGI(TAG, "Boot com causa de wakeup: %d", wakeup_cause);
             break;
     }
+    /* Motivo do ultimo reset: ajuda a achar reinicios inesperados */
+    const esp_reset_reason_t rr = esp_reset_reason();
+    static const char *const rr_txt[] = {
+        "desconhecido", "power-on", "pino externo", "software (esp_restart)",
+        "panico/excecao", "watchdog de interrupcao", "watchdog de tarefa",
+        "outro watchdog", "saida de deep sleep", "brownout (tensao baixa)", "SDIO",
+        "USB", "JTAG", "erro de eFuse", "falha de energia", "CPU lockup"};
+    const char *rr_name = ((int)rr >= 0 && (int)rr < (int)(sizeof(rr_txt) / sizeof(rr_txt[0])))
+                              ? rr_txt[rr] : "?";
+    if (rr == ESP_RST_POWERON || rr == ESP_RST_SW || rr == ESP_RST_DEEPSLEEP) {
+        ESP_LOGI(TAG, "Motivo do reset: %s (%d)", rr_name, (int)rr);
+    } else {
+        ESP_LOGW(TAG, "Motivo do reset: %s (%d)", rr_name, (int)rr);
+    }
+    printf("RESET,%d,%s\n", (int)rr, rr_name);
+
     ESP_LOGI(TAG, "--- Inicializando Sistema ---");
 
     //Inicialização de Sistema Básico (NVS, Netif, EventLoop)
@@ -119,4 +136,4 @@ void app_main(void)
     }
 
     ESP_LOGI(TAG, "Main finalizada (Tasks rodando).");
-}
+}

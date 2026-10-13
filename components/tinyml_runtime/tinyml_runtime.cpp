@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 
 #include "model_data.h"
@@ -41,7 +42,19 @@ const char *TAG = "TINYML_V61";
 
 alignas(16) uint8_t s_tensor_arena[kTensorArenaBytes];
 float s_hann[kFrameLength];
-float s_mel_weights[kSpectrumBins][kMelBins];
+/*
+ * Banco mel esparso: cada bin do espectro so cai em no maximo 2 filtros
+ * triangulares vizinhos. Antes havia uma matriz densa 257x32 (33 KB de RAM e
+ * 8224 multiplicacoes por frame); agora sao no maximo 514. O ESP32-C6 nao tem
+ * FPU, entao cada multiplicacao em float e emulada em software.
+ */
+struct MelTap {
+    int8_t band;     // -1 = sem filtro
+    float weight;
+};
+MelTap s_mel_taps[kSpectrumBins][2];
+int64_t s_last_feature_us = 0;
+int64_t s_last_invoke_us = 0;
 float s_fft_real[kFftLength];
 float s_fft_imag[kFftLength];
 float s_probability_history[kHistorySize];
@@ -85,14 +98,19 @@ void prepare_mel_filterbank()
     for (int k = 0; k < kSpectrumBins; ++k) {
         const float hertz = static_cast<float>(k * kSampleRate) / kFftLength;
         const float mel = hertz_to_mel(hertz);
+        int taps = 0;
+        s_mel_taps[k][0] = {-1, 0.0f};
+        s_mel_taps[k][1] = {-1, 0.0f};
 
         for (int band = 0; band < kMelBins; ++band) {
             const float lower = (mel - edges[band])
                 / (edges[band + 1] - edges[band]);
             const float upper = (edges[band + 2] - mel)
                 / (edges[band + 2] - edges[band + 1]);
-            const float weight = fminf(lower, upper);
-            s_mel_weights[k][band] = fmaxf(0.0f, weight);
+            const float weight = fmaxf(0.0f, fminf(lower, upper));
+            if (weight > 0.0f && taps < 2) {
+                s_mel_taps[k][taps++] = {static_cast<int8_t>(band), weight};
+            }
         }
     }
 }
@@ -184,8 +202,11 @@ void extract_logmel(const int16_t *pcm)
             const float power = s_fft_real[k] * s_fft_real[k]
                 + s_fft_imag[k] * s_fft_imag[k];
 
-            for (int band = 0; band < kMelBins; ++band) {
-                mel_energy[band] += power * s_mel_weights[k][band];
+            for (int t = 0; t < 2; ++t) {
+                const MelTap &tap = s_mel_taps[k][t];
+                if (tap.band >= 0) {
+                    mel_energy[tap.band] += power * tap.weight;
+                }
             }
         }
 
@@ -241,6 +262,8 @@ void update_temporal_decision(float probability)
     next.positive_votes = votes;
     next.history_count = s_history_count;
     next.inference_count = s_status.inference_count + 1U;
+    next.feature_us = static_cast<uint32_t>(s_last_feature_us);
+    next.invoke_us = static_cast<uint32_t>(s_last_invoke_us);
 
     portENTER_CRITICAL(&s_status_mux);
     s_status = next;
@@ -366,12 +389,17 @@ extern "C" esp_err_t tinyml_runtime_infer_pcm16(
         return ESP_ERR_INVALID_SIZE;
     }
 
+    const int64_t t0 = esp_timer_get_time();
     extract_logmel(pcm);
+    const int64_t t1 = esp_timer_get_time();
 
     if (s_interpreter->Invoke() != kTfLiteOk) {
         ESP_LOGE(TAG, "Invoke falhou");
         return ESP_FAIL;
     }
+    const int64_t t2 = esp_timer_get_time();
+    s_last_feature_us = t1 - t0;
+    s_last_invoke_us = t2 - t1;
 
     float probability =
         (static_cast<int>(s_output->data.int8[0]) - s_output->params.zero_point)

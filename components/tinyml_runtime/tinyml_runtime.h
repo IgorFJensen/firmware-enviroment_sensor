@@ -17,6 +17,8 @@ typedef struct {
     uint8_t positive_votes;
     uint8_t history_count;
     uint32_t inference_count;
+    uint32_t feature_us;   /* tempo do log-mel da ultima inferencia */
+    uint32_t invoke_us;    /* tempo da rede neural (Invoke) */
 } tinyml_risk_status_t;
 
 /** Inicializa o DSP Log-Mel e o modelo V6.1 INT8. */
