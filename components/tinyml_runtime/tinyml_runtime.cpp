@@ -32,11 +32,11 @@ constexpr float kPi = 3.14159265358979323846f;
 constexpr size_t kTensorArenaBytes = 64U * 1024U;
 
 /* Ponto operacional escolhido para o firmware, preservando especificidade. */
-constexpr float kRiskOnThreshold = 0.415f;
-constexpr float kRiskOffThreshold = 0.400f;
-constexpr uint8_t kHistorySize = 3;
-constexpr uint8_t kRiskOnVotes = 2;
-constexpr uint8_t kRiskKeepVotes = 2;
+constexpr float kRiskOnThreshold = TINYML_RISK_ON_THRESHOLD;
+constexpr float kRiskOffThreshold = TINYML_RISK_OFF_THRESHOLD;
+constexpr uint8_t kHistorySize = TINYML_HISTORY_SIZE;
+constexpr uint8_t kRiskOnVotes = TINYML_RISK_ON_VOTES;
+constexpr uint8_t kRiskKeepVotes = TINYML_RISK_KEEP_VOTES;
 
 const char *TAG = "TINYML_V61";
 
@@ -281,7 +281,7 @@ void update_temporal_decision(float probability)
     if (is_active != was_active) {
         ESP_LOGW(TAG, "%s",
                  is_active
-                     ? ">>> RISCO CONFIRMADO (2 de 3 janelas) <<<"
+                     ? ">>> RISCO CONFIRMADO <<<"
                      : ">>> RISCO ENCERRADO (histerese) <<<");
     }
 }

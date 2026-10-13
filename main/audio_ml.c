@@ -59,9 +59,8 @@ static const char *TAG = "AUDIO_ML";
 #ifndef AUDIO_ML_SERIAL_PLOT
 #define AUDIO_ML_SERIAL_PLOT         1
 #endif
-/* Mesmos valores de tinyml_runtime.cpp (kRiskOnThreshold / kRiskOffThreshold) */
-#define AUDIO_ML_PLOT_THR_ON         0.415f
-#define AUDIO_ML_PLOT_THR_OFF        0.400f
+#define AUDIO_ML_PLOT_THR_ON         TINYML_RISK_ON_THRESHOLD
+#define AUDIO_ML_PLOT_THR_OFF        TINYML_RISK_OFF_THRESHOLD
 
 static volatile float s_latest_mic_db = 0.0f;
 

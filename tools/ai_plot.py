@@ -149,8 +149,8 @@ class Plot:
             ax.grid(alpha=0.3)
         a1.set_ylim(0, 1)
         a1.set_ylabel("probabilidade")
-        a1.axhline(THR_ON, ls="--", lw=1, color="tab:red", label="limiar liga 0,415")
-        a1.axhline(THR_OFF, ls=":", lw=1, color="tab:orange", label="limiar mantem 0,400")
+        self.h_on = a1.axhline(THR_ON, ls="--", lw=1, color="tab:red", label="limiar liga")
+        self.h_off = a1.axhline(THR_OFF, ls=":", lw=1, color="tab:orange", label="limiar mantem")
         (self.l_prob,) = a1.plot([], [], ".", ms=4, color="tab:blue", alpha=0.6,
                                  label="probabilidade (janela de 1 s)")
         (self.l_avg,) = a1.plot([], [], "-", lw=2, color="tab:blue",
@@ -174,6 +174,12 @@ class Plot:
             return
         if x_min is not None:
             rows = [r for r in rows if r["t_s"] >= x_min]
+        on, off = thresholds(tl.rows)
+        self.h_on.set_ydata([on, on])
+        self.h_off.set_ydata([off, off])
+        self.h_on.set_label(f"limiar liga {on:.3f}".replace(".", ","))
+        self.h_off.set_label(f"limiar mantem {off:.3f}".replace(".", ","))
+        self.ax1.legend(loc="upper left", fontsize=8, ncol=2)
         self.l_prob.set_data(*series(rows, "prob"))
         self.l_avg.set_data(*series(rows, "media"))
         self.l_votes.set_data(*series(rows, "votos"))
@@ -216,6 +222,15 @@ class Plot:
             fontsize=9)
 
 
+def thresholds(rows):
+    """Limiar em vigor vem da propria linha AI (coluna 'limiar')."""
+    on = [r["limiar"] for r in rows if not r["risco"]]
+    off = [r["limiar"] for r in rows if r["risco"]]
+    t_on = on[-1] if on else THR_ON
+    t_off = off[-1] if off else (THR_OFF if abs(t_on - THR_ON) < 1e-6 else t_on - 0.05)
+    return t_on, t_off
+
+
 def summary(tl):
     rows = tl.rows
     if not rows:
@@ -225,15 +240,16 @@ def summary(tl):
     dur = rows[-1]["t_s"] - rows[0]["t_s"]
     probs = [r["prob"] for r in rows]
     inf = [r["infer_ms"] for r in rows]
-    above = sum(p >= THR_ON for p in probs)
+    thr_on, _ = thresholds(rows)
+    above = sum(p >= thr_on for p in probs)
     starts = sum(1 for a, b in zip(rows, rows[1:]) if not a["risco"] and b["risco"])
     ordered = sorted(probs)
     p95 = ordered[min(n - 1, int(0.95 * n))]
     print(f"Inferencias: {n}  duracao: {dur:.0f} s  reinicios do ESP: {len(tl.reboots)}")
     print(f"Probabilidade: media {sum(probs)/n:.3f}  min {min(probs):.3f}  "
           f"p95 {p95:.3f}  max {max(probs):.3f}")
-    print(f"Margem ate o limiar (0,415 - p95): {THR_ON - p95:+.3f}")
-    print(f"Janelas >= 0,415: {above} ({100*above/n:.1f} %)")
+    print(f"Margem ate o limiar ({thr_on:.3f} - p95): {thr_on - p95:+.3f}")
+    print(f"Janelas >= {thr_on:.3f}: {above} ({100*above/n:.1f} %)")
     print(f"Ativacoes de risco: {starts}"
           + (f"  ({starts / (dur/3600):.1f} por hora)" if dur > 0 else ""))
     print(f"Tempo de inferencia: media {sum(inf)/n:.0f} ms  max {max(inf):.0f} ms")

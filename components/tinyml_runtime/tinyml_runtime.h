@@ -6,6 +6,28 @@
 
 #include "esp_err.h"
 
+/*
+ * Ponto de operacao da decisao de risco (ajuste aqui).
+ * V6.1 original: liga 0,415 / mantem 0,400. No teste de 13/10 (ruido, video de
+ * multidao, podcast) a fala normal chegou a 0,40-0,50 e gerou falsos alarmes;
+ * tapas chegaram a 0,78. Valores provisorios ate o retreino (V7).
+ */
+#ifndef TINYML_RISK_ON_THRESHOLD
+#define TINYML_RISK_ON_THRESHOLD   0.55f   /* janela vota "risco" se p >= este valor */
+#endif
+#ifndef TINYML_RISK_OFF_THRESHOLD
+#define TINYML_RISK_OFF_THRESHOLD  0.50f   /* com risco ativo, mantem se p >= este   */
+#endif
+#ifndef TINYML_HISTORY_SIZE
+#define TINYML_HISTORY_SIZE        3       /* janelas consideradas                   */
+#endif
+#ifndef TINYML_RISK_ON_VOTES
+#define TINYML_RISK_ON_VOTES       2       /* votos para ligar                       */
+#endif
+#ifndef TINYML_RISK_KEEP_VOTES
+#define TINYML_RISK_KEEP_VOTES     2       /* votos para manter                      */
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
