@@ -258,7 +258,7 @@ void update_temporal_decision(float probability)
     if (is_active != was_active) {
         ESP_LOGW(TAG, "%s",
                  is_active
-                     ? ">>> RISCO CONFIRMADO (3 de 5 janelas) <<<"
+                     ? ">>> RISCO CONFIRMADO (2 de 3 janelas) <<<"
                      : ">>> RISCO ENCERRADO (histerese) <<<");
     }
 }

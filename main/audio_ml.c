@@ -1,6 +1,7 @@
 #include "audio_ml.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -13,6 +14,7 @@
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 
 #include "mic_ics43434.h"
 #include "tinyml_runtime.h"
@@ -46,6 +48,19 @@ static const char *TAG = "AUDIO_ML";
 #define AUDIO_ML_RISK_LED_GPIO       GPIO_NUM_15
 #define AUDIO_ML_LED_ACTIVE_LEVEL    1
 #define AUDIO_ML_LED_INACTIVE_LEVEL  0
+
+/*
+ * Saida para grafico (tools/ai_plot.py).
+ * A cada inferencia imprime UMA linha no serial, comecando com "AI,":
+ *   AI,uptime_ms,n,prob,media,votos,historico,risco,limiar,mic_db,infer_ms
+ * Coloque 0 para desligar.
+ */
+#ifndef AUDIO_ML_SERIAL_PLOT
+#define AUDIO_ML_SERIAL_PLOT         1
+#endif
+/* Mesmos valores de tinyml_runtime.cpp (kRiskOnThreshold / kRiskOffThreshold) */
+#define AUDIO_ML_PLOT_THR_ON         0.415f
+#define AUDIO_ML_PLOT_THR_OFF        0.400f
 
 static volatile float s_latest_mic_db = 0.0f;
 
@@ -272,6 +287,29 @@ static void notify_risk_change(void)
     }
 }
 
+#if AUDIO_ML_SERIAL_PLOT
+/* Uma linha CSV por inferencia; o limiar mostrado e o que vale para o
+ * proximo voto (liga = 0.415 quando NORMAL, mantem = 0.400 quando RISCO). */
+static void plot_emit_line(int64_t infer_us)
+{
+    tinyml_risk_status_t st = {0};
+    if (tinyml_runtime_get_status(&st) != ESP_OK) {
+        return;
+    }
+    printf("AI,%lld,%lu,%.4f,%.4f,%u,%u,%d,%.3f,%.1f,%.1f\n",
+           (long long)(esp_timer_get_time() / 1000LL),
+           (unsigned long)st.inference_count,
+           st.probability,
+           st.history_average,
+           (unsigned)st.positive_votes,
+           (unsigned)st.history_count,
+           st.risk_active ? 1 : 0,
+           st.risk_active ? AUDIO_ML_PLOT_THR_OFF : AUDIO_ML_PLOT_THR_ON,
+           s_latest_mic_db,
+           (double)infer_us / 1000.0);
+}
+#endif
+
 static void audio_infer_task(void *arg)
 {
     (void)arg;
@@ -344,10 +382,12 @@ static void audio_infer_task(void *arg)
             continue;
         }
 
+        const int64_t infer_t0_us = esp_timer_get_time();
         esp_err_t err =
             tinyml_runtime_infer_pcm16(
                 window_ptr(buffer_index),
                 AUDIO_ML_WINDOW_SAMPLES);
+        const int64_t infer_us = esp_timer_get_time() - infer_t0_us;
 
         if (err != ESP_OK) {
             ESP_LOGE(
@@ -367,6 +407,10 @@ static void audio_infer_task(void *arg)
              * o envio MQTT.
              */
             notify_risk_change();
+
+#if AUDIO_ML_SERIAL_PLOT
+            plot_emit_line(infer_us);
+#endif
         }
 
         /*
