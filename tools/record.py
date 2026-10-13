@@ -5,7 +5,8 @@ record.py - grava trechos de audio do microfone da placa EnvSens para treinar a 
 Fluxo:
   1. pergunta o conteudo do proximo trecho (ex.: "ruido ventilador",
      "podcast de fundo", "eu conversando voz normal", "grito encenado")
-  2. conta 3 s e grava 30 s direto do microfone da placa (16 kHz, 16 bits)
+  2. conta 3 s e grava 5 min direto do microfone da placa (16 kHz, 16 bits)
+     (Ctrl+C durante a gravacao encerra antes e salva o que ja foi gravado)
   3. salva o WAV + um CSV com o que a IA respondeu durante o trecho
   4. registra tudo em recordings/index.csv e pergunta o proximo
 
@@ -17,7 +18,7 @@ Comandos no lugar do conteudo:
 
 Uso:
   python3 tools/record.py --port /dev/ttyACM0
-  python3 tools/record.py --port /dev/ttyACM0 --seconds 30 --out recordings
+  python3 tools/record.py --port /dev/ttyACM0 --seconds 60 --out recordings
 
 Feche o idf.py monitor antes (a porta so pode ter um dono).
 Precisa do firmware com AUDIO_ML_STREAM=1. Dependencia: pip install pyserial
@@ -104,7 +105,16 @@ def record_block(board, seconds):
     started = False
     last_report = 0
     recent = deque(maxlen=40)          # ultimas linhas de texto (para diagnostico)
-    for line in board.lines(timeout=3.0):
+    lines = board.lines(timeout=3.0)
+    while True:
+        try:
+            line = next(lines)
+        except StopIteration:
+            break
+        except KeyboardInterrupt:
+            print("\n  encerrado antes do fim (Ctrl+C): salvando o que foi gravado")
+            need_chunks = len(chunks)
+            break
         if line and not line.startswith(("AUD,", "AI,")):
             recent.append(line)
         if line.startswith("AUDSTART"):
@@ -156,7 +166,9 @@ def record_block(board, seconds):
             last_report = done
             frac = done / need_chunks
             bar = "#" * int(frac * 30)
-            sys.stdout.write(f"\r  gravando [{bar:<30}] {frac*seconds:5.1f}/{seconds} s ")
+            el = frac * seconds
+            sys.stdout.write(f"\r  gravando [{bar:<30}] {int(el//60)}:{int(el%60):02d} / "
+                             f"{int(seconds//60)}:{int(seconds%60):02d}  (Ctrl+C encerra) ")
             sys.stdout.flush()
         if len(chunks) >= need_chunks:
             break
@@ -200,7 +212,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", required=True, help="ex.: /dev/ttyACM0")
-    ap.add_argument("--seconds", type=float, default=30.0, help="duracao de cada trecho (padrao 30)")
+    ap.add_argument("--seconds", type=float, default=300.0,
+                    help="duracao de cada trecho em segundos (padrao 300 = 5 min)")
     ap.add_argument("--out", default="recordings", help="pasta de saida (padrao recordings/)")
     ap.add_argument("--countdown", type=int, default=3, help="contagem antes de gravar (s)")
     args = ap.parse_args()
@@ -217,7 +230,8 @@ def main():
 
     last_label = None
     while True:
-        prompt = f"Conteudo dos proximos {args.seconds:.0f} s"
+        dur = f"{args.seconds/60:.0f} min" if args.seconds >= 60 else f"{args.seconds:.0f} s"
+        prompt = f"Conteudo dos proximos {dur}"
         if last_label:
             prompt += f" [Enter = '{last_label}']"
         try:
@@ -252,10 +266,14 @@ def main():
             text = last_label
         last_label = text
 
-        for i in range(args.countdown, 0, -1):
-            sys.stdout.write(f"\r  comecando em {i}... ")
-            sys.stdout.flush()
-            time.sleep(1)
+        try:
+            for i in range(args.countdown, 0, -1):
+                sys.stdout.write(f"\r  comecando em {i}... ")
+                sys.stdout.flush()
+                time.sleep(1)
+        except KeyboardInterrupt:
+            print("\n  cancelado")
+            continue
         print()
 
         start = datetime.now()
