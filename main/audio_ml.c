@@ -52,7 +52,8 @@ static const char *TAG = "AUDIO_ML";
 /*
  * Saida para grafico (tools/ai_plot.py).
  * A cada inferencia imprime UMA linha no serial, comecando com "AI,":
- *   AI,uptime_ms,n,prob,media,votos,historico,risco,limiar,mic_db,infer_ms
+ *   AI,uptime_ms,n,prob,media,votos,historico,risco,limiar,mic_db,infer_ms,
+ *      feature_ms,invoke_ms   (infer = log-mel + rede; feature/invoke separados)
  * Coloque 0 para desligar.
  */
 #ifndef AUDIO_ML_SERIAL_PLOT
@@ -296,7 +297,7 @@ static void plot_emit_line(int64_t infer_us)
     if (tinyml_runtime_get_status(&st) != ESP_OK) {
         return;
     }
-    printf("AI,%lld,%lu,%.4f,%.4f,%u,%u,%d,%.3f,%.1f,%.1f\n",
+    printf("AI,%lld,%lu,%.4f,%.4f,%u,%u,%d,%.3f,%.1f,%.1f,%.1f,%.1f\n",
            (long long)(esp_timer_get_time() / 1000LL),
            (unsigned long)st.inference_count,
            st.probability,
@@ -306,7 +307,9 @@ static void plot_emit_line(int64_t infer_us)
            st.risk_active ? 1 : 0,
            st.risk_active ? AUDIO_ML_PLOT_THR_OFF : AUDIO_ML_PLOT_THR_ON,
            s_latest_mic_db,
-           (double)infer_us / 1000.0);
+           (double)infer_us / 1000.0,
+           (double)st.feature_us / 1000.0,
+           (double)st.invoke_us / 1000.0);
 }
 #endif
 
