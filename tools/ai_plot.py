@@ -41,6 +41,8 @@ def parse(line):
     """Aceita a linha do serial ('AI,...') ou uma linha do CSV gravado."""
     clean = ANSI.sub("", line).strip()
     m = LINE.search(clean)
+    if not m and clean[:1].isdigit() and len(clean.split(",")) in (10, 12):
+        m = LINE.search("AI," + clean)      # CSV da versao anterior do script
     if m:
         g = m.groups()
         return {
