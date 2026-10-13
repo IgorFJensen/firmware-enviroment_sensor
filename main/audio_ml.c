@@ -529,11 +529,15 @@ static void audio_stream_task(void *arg)
             xQueueReset(s_stream_queue);
             s_stream_dropped = 0;
             s_stream_on = true;
+            /* Durante a gravacao so avisos/erros no log: sobra banda na USB
+             * para o audio (~43 KB/s) e as linhas AUD nao disputam a saida. */
+            esp_log_level_set("*", ESP_LOG_WARN);
             printf("AUDSTART,%lu,%d\n", (unsigned long)s_stream_seq, 16000);
         }
         if (s_stream_req_stop) {
             s_stream_req_stop = false;
             s_stream_on = false;
+            esp_log_level_set("*", ESP_LOG_INFO);
             printf("AUDSTOP,%lu,%lu\n", (unsigned long)s_stream_seq,
                    (unsigned long)s_stream_dropped);
         }

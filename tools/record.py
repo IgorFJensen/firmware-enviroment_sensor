@@ -175,6 +175,10 @@ def record_block(board, seconds):
     board.send(b"X\n")
     for line in board.lines(timeout=0.5):
         if line.startswith("AUDSTOP"):
+            parts = line.split(",")
+            if len(parts) >= 3 and parts[2].strip().isdigit() and int(parts[2]) > 0:
+                print(f"\n  (a placa descartou {parts[2]} blocos por fila cheia: "
+                      f"a USB nao deu vazao)")
             break
     print()
     if not started:

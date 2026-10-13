@@ -42,6 +42,9 @@ const char *TAG = "TINYML_V61";
 
 alignas(16) uint8_t s_tensor_arena[kTensorArenaBytes];
 float s_hann[kFrameLength];
+#if TINYML_FEATURE_MEAN_NORM
+float s_logmel[kFrames * kMelBins];   /* 6,3 KB: log-mel antes da normalizacao */
+#endif
 /*
  * Banco mel esparso: cada bin do espectro so cai em no maximo 2 filtros
  * triangulares vizinhos. Antes havia uma matriz densa 257x32 (33 KB de RAM e
@@ -212,9 +215,29 @@ void extract_logmel(const int16_t *pcm)
 
         for (int band = 0; band < kMelBins; ++band) {
             const float logmel = logf(mel_energy[band] + kLogFloor);
+#if TINYML_FEATURE_MEAN_NORM
+            s_logmel[feature_index++] = logmel;
+#else
             s_input->data.int8[feature_index++] = quantize_feature(logmel);
+#endif
         }
     }
+
+#if TINYML_FEATURE_MEAN_NORM
+    /*
+     * V7: subtrai a media global da janela (um escalar). Torna a entrada
+     * independente do ganho/volume: o mesmo som perto ou longe do aparelho
+     * gera a mesma imagem. Igual a features_v7() em ml/train_v7.py.
+     */
+    float mean = 0.0f;
+    for (int i = 0; i < kFrames * kMelBins; ++i) {
+        mean += s_logmel[i];
+    }
+    mean /= static_cast<float>(kFrames * kMelBins);
+    for (int i = 0; i < kFrames * kMelBins; ++i) {
+        s_input->data.int8[i] = quantize_feature(s_logmel[i] - mean);
+    }
+#endif
 }
 
 bool tensor_shape_is(const TfLiteTensor *tensor, int d0, int d1, int d2, int d3)
