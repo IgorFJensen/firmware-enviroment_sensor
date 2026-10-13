@@ -22,3 +22,6 @@ __pycache__/
 
 # --- diversos ---
 *.zip
+
+# --- gravacoes de audio (tools/record.py): grandes e privadas ---
+recordings/

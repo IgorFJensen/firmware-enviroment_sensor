@@ -59,6 +59,22 @@ static const char *TAG = "AUDIO_ML";
 #ifndef AUDIO_ML_SERIAL_PLOT
 #define AUDIO_ML_SERIAL_PLOT         1
 #endif
+/*
+ * Gravacao de audio pelo USB (tools/record.py).
+ * Fica parado ate o PC mandar "S\n" pelo serial; "X\n" para.
+ * Cada bloco de 512 amostras (32 ms) vira UMA linha de texto:
+ *   AUD,<seq>,<crc16 hex>,<base64 de 1024 bytes PCM16 little-endian>
+ * Texto (e nao binario) para nao conflitar com os logs e com a conversao
+ * de fim de linha do console. ~43 KB/s, cabe com folga no USB.
+ * Obs.: com o Thread ligado, o CLI do OpenThread tambem le o serial.
+ */
+#ifndef AUDIO_ML_STREAM
+#define AUDIO_ML_STREAM              1
+#endif
+#define AUDIO_ML_STREAM_QUEUE_LEN    24      /* ~0,8 s de folga */
+#define AUDIO_ML_STREAM_PRIORITY     2
+#define AUDIO_ML_STREAM_STACK        4096
+
 #define AUDIO_ML_PLOT_THR_ON         TINYML_RISK_ON_THRESHOLD
 #define AUDIO_ML_PLOT_THR_OFF        TINYML_RISK_OFF_THRESHOLD
 
@@ -431,6 +447,115 @@ static void audio_infer_task(void *arg)
     }
 }
 
+#if AUDIO_ML_STREAM
+typedef struct {
+    uint32_t seq;
+    int16_t pcm[AUDIO_ML_CHUNK_SAMPLES];
+} stream_chunk_t;
+
+static QueueHandle_t s_stream_queue = NULL;
+static volatile bool s_stream_on = false;
+static uint32_t s_stream_seq = 0;
+static uint32_t s_stream_dropped = 0;
+
+static uint16_t crc16_ccitt(const uint8_t *d, size_t n)
+{
+    uint16_t crc = 0xFFFF;
+    for (size_t i = 0; i < n; ++i) {
+        crc ^= (uint16_t)d[i] << 8;
+        for (int b = 0; b < 8; ++b) {
+            crc = (crc & 0x8000) ? (uint16_t)((crc << 1) ^ 0x1021) : (uint16_t)(crc << 1);
+        }
+    }
+    return crc;
+}
+
+static size_t base64_encode(const uint8_t *in, size_t n, char *out)
+{
+    static const char tbl[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t o = 0;
+    size_t i = 0;
+    for (; i + 2 < n; i += 3) {
+        const uint32_t v = ((uint32_t)in[i] << 16) | ((uint32_t)in[i + 1] << 8) | in[i + 2];
+        out[o++] = tbl[(v >> 18) & 63];
+        out[o++] = tbl[(v >> 12) & 63];
+        out[o++] = tbl[(v >> 6) & 63];
+        out[o++] = tbl[v & 63];
+    }
+    if (i < n) {
+        uint32_t v = (uint32_t)in[i] << 16;
+        if (i + 1 < n) {
+            v |= (uint32_t)in[i + 1] << 8;
+        }
+        out[o++] = tbl[(v >> 18) & 63];
+        out[o++] = tbl[(v >> 12) & 63];
+        out[o++] = (i + 1 < n) ? tbl[(v >> 6) & 63] : '=';
+        out[o++] = '=';
+    }
+    out[o] = '\0';
+    return o;
+}
+
+/* Chamado pela captura a cada bloco; nunca bloqueia. */
+static void stream_push(const int32_t *raw, size_t samples)
+{
+    if (!s_stream_on || s_stream_queue == NULL) {
+        return;
+    }
+    static stream_chunk_t chunk;           /* so a tarefa de captura usa */
+    chunk.seq = s_stream_seq++;
+    for (size_t i = 0; i < samples; ++i) {
+        chunk.pcm[i] = pcm24_to_pcm16(raw[i]);
+    }
+    if (xQueueSend(s_stream_queue, &chunk, 0) != pdTRUE) {
+        ++s_stream_dropped;                /* o PC ve o buraco pelo seq */
+    }
+}
+
+static void audio_stream_task(void *arg)
+{
+    (void)arg;
+    static stream_chunk_t chunk;
+    static char b64[((AUDIO_ML_CHUNK_SAMPLES * 2 + 2) / 3) * 4 + 4];
+
+    while (1) {
+        if (xQueueReceive(s_stream_queue, &chunk, portMAX_DELAY) != pdTRUE) {
+            continue;
+        }
+        const uint8_t *bytes = (const uint8_t *)chunk.pcm;   /* RISC-V: little-endian */
+        const size_t nbytes = sizeof(chunk.pcm);
+        const uint16_t crc = crc16_ccitt(bytes, nbytes);
+        base64_encode(bytes, nbytes, b64);
+        printf("AUD,%lu,%04x,%s\n", (unsigned long)chunk.seq, crc, b64);
+    }
+}
+
+/* Le comandos do PC: "S" liga a gravacao, "X" desliga. */
+static void audio_stream_cmd_task(void *arg)
+{
+    (void)arg;
+    while (1) {
+        const int c = fgetc(stdin);
+        if (c == EOF) {
+            clearerr(stdin);
+            vTaskDelay(pdMS_TO_TICKS(20));
+            continue;
+        }
+        if (c == 'S' && !s_stream_on) {
+            xQueueReset(s_stream_queue);
+            s_stream_dropped = 0;
+            s_stream_on = true;
+            printf("AUDSTART,%lu,%d\n", (unsigned long)s_stream_seq, 16000);
+        } else if (c == 'X' && s_stream_on) {
+            s_stream_on = false;
+            printf("AUDSTOP,%lu,%lu\n", (unsigned long)s_stream_seq,
+                   (unsigned long)s_stream_dropped);
+        }
+    }
+}
+#endif /* AUDIO_ML_STREAM */
+
 static void audio_capture_task(void *arg)
 {
     (void)arg;
@@ -499,6 +624,11 @@ static void audio_capture_task(void *arg)
         update_mic_level(
             raw_buffer,
             AUDIO_ML_CHUNK_SAMPLES);
+
+#if AUDIO_ML_STREAM
+        /* Todo bloco vai para a gravacao, mesmo se a IA estiver atrasada. */
+        stream_push(raw_buffer, AUDIO_ML_CHUNK_SAMPLES);
+#endif
 
         size_t src = 0;
 
@@ -709,6 +839,19 @@ esp_err_t audio_ml_start(void)
 
         return ESP_ERR_NO_MEM;
     }
+
+#if AUDIO_ML_STREAM
+    s_stream_queue = xQueueCreate(AUDIO_ML_STREAM_QUEUE_LEN, sizeof(stream_chunk_t));
+    if (s_stream_queue == NULL ||
+        xTaskCreate(audio_stream_task, "audio_stream", AUDIO_ML_STREAM_STACK,
+                    NULL, AUDIO_ML_STREAM_PRIORITY, NULL) != pdPASS ||
+        xTaskCreate(audio_stream_cmd_task, "audio_cmd", 2560,
+                    NULL, AUDIO_ML_STREAM_PRIORITY, NULL) != pdPASS) {
+        ESP_LOGW(TAG, "Gravacao de audio indisponivel (sem memoria)");
+    } else {
+        ESP_LOGI(TAG, "Gravacao de audio pronta: envie 'S' pelo serial para iniciar, 'X' para parar");
+    }
+#endif
 
     ESP_LOGI(
         TAG,
