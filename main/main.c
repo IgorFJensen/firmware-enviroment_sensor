@@ -34,6 +34,15 @@
 
 static const char *TAG = "MAIN";
 
+/*
+ * 1 = liga o Thread (radio 802.15.4) e o MQTT.
+ * 0 = radio desligado: menos consumo, sem picos de corrente do TX e sem
+ *     tentativas de conexao. Os dados continuam no serial.
+ */
+#ifndef APP_ENABLE_THREAD
+#define APP_ENABLE_THREAD 0
+#endif
+
 i2c_master_bus_handle_t bus_handle;
 
 void app_main(void)
@@ -126,8 +135,13 @@ void app_main(void)
     }
 
     //Criação da Task do OpenThread
+#if APP_ENABLE_THREAD
     ESP_LOGI(TAG, "Iniciando Task OpenThread...");
     xTaskCreate(ot_task_worker, "ot_task", 10240, xTaskGetCurrentTaskHandle(), 5, NULL);
+#else
+    /* Radio desligado: sem Thread e sem MQTT (dados so no serial). */
+    ESP_LOGW(TAG, "Thread DESATIVADO (APP_ENABLE_THREAD=0): radio desligado, MQTT nao sera usado");
+#endif
     
     //Criação da Task de Aplicação (Sensores + MQTT)
     ESP_LOGI(TAG, "Iniciando Task de Sensores...");
