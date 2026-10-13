@@ -34,7 +34,7 @@ import sys
 import time
 import unicodedata
 import wave
-from collections import defaultdict
+from collections import defaultdict, deque
 from datetime import datetime
 from pathlib import Path
 
@@ -103,13 +103,24 @@ def record_block(board, seconds):
     board.send(b"S\n")
     started = False
     last_report = 0
+    recent = deque(maxlen=40)          # ultimas linhas de texto (para diagnostico)
     for line in board.lines(timeout=3.0):
+        if line and not line.startswith(("AUD,", "AI,")):
+            recent.append(line)
         if line.startswith("AUDSTART"):
             started = True
             t0 = time.time()
             continue
         if line.startswith("RESET,"):
             print(f"\n  ! a placa reiniciou durante a gravacao: {line}")
+            crash = [l for l in recent if any(k in l for k in (
+                "Guru", "panic", "Panic", "abort", "assert", "Stack", "stack",
+                "Backtrace", "MEPC", "MTVAL", "Core", "rst:", "Brownout", "WDT"))]
+            if crash:
+                print("  --- mensagens antes do reinicio ---")
+                for l in crash[-15:]:
+                    print("  " + l)
+                print("  ----------------------------------")
         if line.startswith("AI,"):
             m = AI_RE.search(line)
             if m and t0 is not None:

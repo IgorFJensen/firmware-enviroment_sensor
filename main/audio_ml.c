@@ -73,7 +73,7 @@ static const char *TAG = "AUDIO_ML";
 #endif
 #define AUDIO_ML_STREAM_QUEUE_LEN    24      /* ~0,8 s de folga */
 #define AUDIO_ML_STREAM_PRIORITY     2
-#define AUDIO_ML_STREAM_STACK        4096
+#define AUDIO_ML_STREAM_STACK        6144
 
 #define AUDIO_ML_PLOT_THR_ON         TINYML_RISK_ON_THRESHOLD
 #define AUDIO_ML_PLOT_THR_OFF        TINYML_RISK_OFF_THRESHOLD
@@ -513,6 +513,10 @@ static void stream_push(const int32_t *raw, size_t samples)
     }
 }
 
+/* Pedidos vindos do PC; a tarefa de envio e quem imprime as respostas. */
+static volatile bool s_stream_req_start = false;
+static volatile bool s_stream_req_stop = false;
+
 static void audio_stream_task(void *arg)
 {
     (void)arg;
@@ -520,7 +524,23 @@ static void audio_stream_task(void *arg)
     static char b64[((AUDIO_ML_CHUNK_SAMPLES * 2 + 2) / 3) * 4 + 4];
 
     while (1) {
-        if (xQueueReceive(s_stream_queue, &chunk, portMAX_DELAY) != pdTRUE) {
+        if (s_stream_req_start) {
+            s_stream_req_start = false;
+            xQueueReset(s_stream_queue);
+            s_stream_dropped = 0;
+            s_stream_on = true;
+            printf("AUDSTART,%lu,%d\n", (unsigned long)s_stream_seq, 16000);
+        }
+        if (s_stream_req_stop) {
+            s_stream_req_stop = false;
+            s_stream_on = false;
+            printf("AUDSTOP,%lu,%lu\n", (unsigned long)s_stream_seq,
+                   (unsigned long)s_stream_dropped);
+        }
+        if (xQueueReceive(s_stream_queue, &chunk, pdMS_TO_TICKS(50)) != pdTRUE) {
+            continue;
+        }
+        if (!s_stream_on) {
             continue;
         }
         const uint8_t *bytes = (const uint8_t *)chunk.pcm;   /* RISC-V: little-endian */
@@ -531,7 +551,7 @@ static void audio_stream_task(void *arg)
     }
 }
 
-/* Le comandos do PC: "S" liga a gravacao, "X" desliga. */
+/* Le comandos do PC: "S" liga a gravacao, "X" desliga. So sinaliza. */
 static void audio_stream_cmd_task(void *arg)
 {
     (void)arg;
@@ -542,15 +562,10 @@ static void audio_stream_cmd_task(void *arg)
             vTaskDelay(pdMS_TO_TICKS(20));
             continue;
         }
-        if (c == 'S' && !s_stream_on) {
-            xQueueReset(s_stream_queue);
-            s_stream_dropped = 0;
-            s_stream_on = true;
-            printf("AUDSTART,%lu,%d\n", (unsigned long)s_stream_seq, 16000);
-        } else if (c == 'X' && s_stream_on) {
-            s_stream_on = false;
-            printf("AUDSTOP,%lu,%lu\n", (unsigned long)s_stream_seq,
-                   (unsigned long)s_stream_dropped);
+        if (c == 'S') {
+            s_stream_req_start = true;
+        } else if (c == 'X') {
+            s_stream_req_stop = true;
         }
     }
 }
@@ -845,7 +860,7 @@ esp_err_t audio_ml_start(void)
     if (s_stream_queue == NULL ||
         xTaskCreate(audio_stream_task, "audio_stream", AUDIO_ML_STREAM_STACK,
                     NULL, AUDIO_ML_STREAM_PRIORITY, NULL) != pdPASS ||
-        xTaskCreate(audio_stream_cmd_task, "audio_cmd", 2560,
+        xTaskCreate(audio_stream_cmd_task, "audio_cmd", 4096,
                     NULL, AUDIO_ML_STREAM_PRIORITY, NULL) != pdPASS) {
         ESP_LOGW(TAG, "Gravacao de audio indisponivel (sem memoria)");
     } else {
