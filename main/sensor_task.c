@@ -474,7 +474,8 @@ static void execute_short_burst(int burst_index, int total_repeats, burst_hist_t
         b_mic[s]      = current_db;
         const bool sgp_fresh = (s_last_sgp_update_us != 0) &&
                                (esp_timer_get_time() - s_last_sgp_update_us) < SGP_STALE_US;
-        b_voc[s]      = sgp_fresh ? (float)s_last_voc_index : INVALID_F;
+        /* Indice 0 = algoritmo ainda no blackout inicial (faixa valida 1-500). */
+        b_voc[s]      = (sgp_fresh && s_last_voc_index > 0) ? (float)s_last_voc_index : INVALID_F;
         b_nox[s]      = INVALID_F;   /* NOx descartado (modo baixo consumo) */
 
         const uint16_t spv[10] = {sp.f1, sp.f2, sp.f3, sp.f4, sp.f5, sp.f6, sp.f7, sp.f8, sp.clear, sp.nir};
@@ -484,15 +485,15 @@ static void execute_short_burst(int burst_index, int total_repeats, burst_hist_t
         }
 
 #if TERM_PRINT_EACH_SAMPLE
-        char a[12], b[12], c[12], d[12], e[12];
-        printf("  %02d | %5s | %5s | %5s | %7s | %7s | %4.1f | %3" PRId32 " | --- | %5.0f %5.0f",
+        char a[12], b[12], c[12], d[12], e[12], f[12];
+        printf("  %02d | %5s | %5s | %5s | %7s | %7s | %4.1f | %3s | --- | %5.0f %5.0f",
                s + 1,
                fmt_val(a, sizeof a, b_temp[s], "%5.2f"),
                fmt_val(b, sizeof b, b_hum[s], "%5.1f"),
                fmt_val(c, sizeof c, b_temp_dps[s], "%5.2f"),
                fmt_val(d, sizeof d, is_valid(b_press[s]) ? b_press[s] / 100.0f : INVALID_F, "%7.2f"),
                fmt_val(e, sizeof e, b_lux[s], "%7.1f"),
-               current_db, s_last_voc_index,
+               current_db, fmt_val(f, sizeof f, b_voc[s], "%3.0f"),
                is_valid(b_f[8][s]) ? b_f[8][s] : 0.0f,
                is_valid(b_f[9][s]) ? b_f[9][s] : 0.0f);
 #if TERM_PRINT_SPECTRAL_SAMPLE
@@ -857,17 +858,17 @@ static void process_long_cycle(const float *avg)
     }
     const float var_temp_buf = stats_variance_f(temp_buf, buffer_count, INVALID_F);
 
-    char a[16], b[16], c[16], d[16];
+    char a[16], b[16], c[16], d[16], e[16], g[16];
     printf("\n" C_CYN LINE_EQ "\n" C_RST C_BLD " CICLO LONGO" C_RST "  media de %d bursts (~%d s)\n",
            BASE_REPEAT, BASE_REPEAT * BURST_DURATION_MS / 1000);
-    printf("  T %s C | UR %s %% | P %s hPa | Lux %s | %5.1f dB | VOC %.0f | NOx %.0f\n",
+    printf("  T %s C | UR %s %% | P %s hPa | Lux %s | %5.1f dB | VOC %s | NOx %s\n",
            fmt_val(a, sizeof a, L.temp, "%.2f"),
            fmt_val(b, sizeof b, L.humid, "%.1f"),
            fmt_val(c, sizeof c, is_valid(L.press) ? L.press / 100.0f : INVALID_F, "%.2f"),
            fmt_val(d, sizeof d, L.lux, "%.1f"),
            is_valid(L.mic_db) ? L.mic_db : 0.0f,
-           is_valid(L.voc) ? L.voc : 0.0f,
-           is_valid(L.nox) ? L.nox : 0.0f);
+           fmt_val(e, sizeof e, L.voc, "%.0f"),
+           fmt_val(g, sizeof g, L.nox, "%.0f"));
     printf("  Ultimos %d ciclos longos: sd T = %.3f C\n", buffer_count, sqrtf(var_temp_buf));
     printf(C_CYN LINE_EQ C_RST "\n");
 }
