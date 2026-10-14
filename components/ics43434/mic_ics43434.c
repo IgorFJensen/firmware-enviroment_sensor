@@ -52,17 +52,23 @@ esp_err_t mic_ics43434_init(void) {
     err = i2s_channel_init_std_mode(rx_chan, &std_cfg);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Falha ao inicializar modo padrão do I2S");
+    } else {
+        err = i2s_channel_enable(rx_chan);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "Falha ao habilitar o canal I2S");
+        }
+    }
+
+    if (err != ESP_OK) {
+        /* Apaga o canal: senao rx_chan fica != NULL e uma nova chamada
+         * retornaria ESP_OK com o microfone morto. */
+        i2s_del_channel(rx_chan);
+        rx_chan = NULL;
         return err;
     }
 
-    err = i2s_channel_enable(rx_chan);
-    if (err == ESP_OK) {
-        ESP_LOGI(TAG, "Microfone I2S ICS-43434 inicializado com sucesso!");
-    } else {
-        ESP_LOGE(TAG, "Falha ao habilitar o canal I2S");
-    }
-
-    return err;
+    ESP_LOGI(TAG, "Microfone I2S ICS-43434 inicializado com sucesso!");
+    return ESP_OK;
 }
 
 esp_err_t mic_ics43434_read(int32_t *buffer, size_t buffer_len_bytes, size_t *bytes_read) {
@@ -72,4 +78,15 @@ esp_err_t mic_ics43434_read(int32_t *buffer, size_t buffer_len_bytes, size_t *by
     
     // Lê os dados via DMA para o buffer. O timeout de 1000ms evita que a task trave permanentemente.
     return i2s_channel_read(rx_chan, buffer, buffer_len_bytes, bytes_read, pdMS_TO_TICKS(1000));
+}
+
+/*
+ * Liga/desliga o clock do I2S. Desligado, o ICS-43434 entra em sleep (sem SCK)
+ * e o driver solta o lock de PM do I2S, permitindo light sleep do chip.
+ */
+esp_err_t mic_ics43434_set_enabled(bool enabled) {
+    if (rx_chan == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    return enabled ? i2s_channel_enable(rx_chan) : i2s_channel_disable(rx_chan);
 }

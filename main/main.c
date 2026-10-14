@@ -13,13 +13,14 @@
 #include "esp_vfs_eventfd.h"
 #include "nvs_flash.h"
 #include "esp_sleep.h"
+#include "esp_pm.h"
+#include "esp_system.h"
 #include "driver/i2c_master.h"
 #include "driver/gpio.h"
 
 // Inclusão módulos
 #include "system_init.h"
 #include "sensor_task.h"
-#include "sleep_manager.h"
 #include "mqtt_handler.h"
 #include "audio_ml.h"
 #include "risk_alert.h"
@@ -33,7 +34,55 @@
 
 static const char *TAG = "MAIN";
 
+/*
+ * 1 = liga o Thread (radio 802.15.4) e o MQTT.
+ * 0 = radio desligado: menos consumo, sem picos de corrente do TX e sem
+ *     tentativas de conexao. Os dados continuam no serial.
+ */
+#ifndef APP_ENABLE_THREAD
+#define APP_ENABLE_THREAD 0
+#endif
+
 i2c_master_bus_handle_t bus_handle;
+
+/*
+ * Gerenciamento de energia: CPU a 160 MHz so quando alguem pede (inferencia,
+ * Thread), 40 MHz no resto, e light sleep automatico quando todas as tarefas
+ * estao paradas e nenhum periferico segura o clock (o I2S segura enquanto o
+ * microfone esta ligado; ver escuta em ciclos em audio_ml.c). Com o cabo USB
+ * conectado ao PC o light sleep fica bloqueado (CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION)
+ * para o monitor serial continuar funcionando.
+ */
+static void power_management_init(void)
+{
+#if CONFIG_PM_ENABLE
+    const esp_pm_config_t pm_config = {
+        .max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
+        .min_freq_mhz = 40,
+#if CONFIG_FREERTOS_USE_TICKLESS_IDLE
+        .light_sleep_enable = true,
+#endif
+    };
+    const esp_err_t err = esp_pm_configure(&pm_config);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "esp_pm_configure falhou: %s", esp_err_to_name(err));
+    }
+#endif
+}
+
+/*
+ * No light sleep o ESP-IDF isola todos os GPIOs (ficam flutuando). Estes
+ * mantem a configuracao normal durante o sono: GPIO19 (alimentacao dos
+ * sensores, NUNCA desliga), LED, I2C (21/22) e clock/WS do microfone (6/7).
+ */
+static void keep_pins_in_sleep(void)
+{
+    static const gpio_num_t pins[] = {GPIO_NUM_19, GPIO_NUM_15, GPIO_NUM_21, GPIO_NUM_22,
+                                      GPIO_NUM_6, GPIO_NUM_7};
+    for (size_t i = 0; i < sizeof(pins) / sizeof(pins[0]); ++i) {
+        gpio_sleep_sel_dis(pins[i]);
+    }
+}
 
 void app_main(void)
 {
@@ -49,7 +98,24 @@ void app_main(void)
             ESP_LOGI(TAG, "Boot com causa de wakeup: %d", wakeup_cause);
             break;
     }
+    /* Motivo do ultimo reset: ajuda a achar reinicios inesperados */
+    const esp_reset_reason_t rr = esp_reset_reason();
+    static const char *const rr_txt[] = {
+        "desconhecido", "power-on", "pino externo", "software (esp_restart)",
+        "panico/excecao", "watchdog de interrupcao", "watchdog de tarefa",
+        "outro watchdog", "saida de deep sleep", "brownout (tensao baixa)", "SDIO",
+        "USB", "JTAG", "erro de eFuse", "falha de energia", "CPU lockup"};
+    const char *rr_name = ((int)rr >= 0 && (int)rr < (int)(sizeof(rr_txt) / sizeof(rr_txt[0])))
+                              ? rr_txt[rr] : "?";
+    if (rr == ESP_RST_POWERON || rr == ESP_RST_SW || rr == ESP_RST_DEEPSLEEP) {
+        ESP_LOGI(TAG, "Motivo do reset: %s (%d)", rr_name, (int)rr);
+    } else {
+        ESP_LOGW(TAG, "Motivo do reset: %s (%d)", rr_name, (int)rr);
+    }
+    printf("RESET,%d,%s\n", (int)rr, rr_name);
+
     ESP_LOGI(TAG, "--- Inicializando Sistema ---");
+    power_management_init();
 
     //Inicialização de Sistema Básico (NVS, Netif, EventLoop)
     esp_err_t ret = nvs_flash_init();
@@ -78,14 +144,35 @@ void app_main(void)
         ESP_LOGE(TAG, "Erro fatal: Não foi possível criar barramento I2C");
         return;
     }
-    //GPIO 19 para ligar os sensores, GPIO 15 para ligar o led
-    gpio_reset_pin(19);
-    gpio_reset_pin(15);
-    gpio_set_direction(19, GPIO_MODE_OUTPUT);
-    gpio_set_direction(15, GPIO_MODE_OUTPUT);
-    // Ao acordar (reset), ligamos GPIO19 antes de inicializar sensores
-    gpio_set_level(19,1);
-    gpio_set_level(15,0);
+    /*
+     * GPIO19 liga a placa de sensores (TPS22918) e NUNCA e desligado pelo
+     * firmware. O nivel e definido ANTES de virar saida, para o pino nao
+     * passar por 0 (antes: reset -> saida em 0 -> 1, um pulso desligando
+     * os sensores). GPIO15 = LED de risco, comeca apagado.
+     */
+    gpio_set_level(GPIO_NUM_19, 1);
+    const gpio_config_t pwr_cfg = {
+        .pin_bit_mask = 1ULL << GPIO_NUM_19,
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&pwr_cfg);
+    gpio_set_level(GPIO_NUM_19, 1);
+    gpio_sleep_sel_dis(GPIO_NUM_19);
+    /*
+     * Hold do pad: trava o GPIO19 em 1 tambem durante resets do chip (panico,
+     * watchdog, esp_restart). Sem isso, a cada reinicio o pino voltava a ser
+     * entrada e a placa de sensores desligava por instantes (perdendo o estado
+     * do SGP41). So um power-down (placa desligada) libera o hold; no boot
+     * seguinte a linha acima ja deixa o nivel em 1 antes de travar de novo.
+     */
+    gpio_hold_en(GPIO_NUM_19);
+    gpio_reset_pin(GPIO_NUM_15);
+    gpio_set_level(GPIO_NUM_15, 0);
+    gpio_set_direction(GPIO_NUM_15, GPIO_MODE_OUTPUT);
+    keep_pins_in_sleep();
 
     // Inicialização dos Sensores
     ESP_LOGI(TAG, "Inicializando Sensores...");
@@ -107,10 +194,16 @@ void app_main(void)
     if (audio_ml_start() != ESP_OK) {
         ESP_LOGE(TAG, "Falha ao iniciar pipeline de audio TinyML");
     }
+    keep_pins_in_sleep();   /* de novo: o I2S acabou de configurar os pinos 6/7 */
 
     //Criação da Task do OpenThread
+#if APP_ENABLE_THREAD
     ESP_LOGI(TAG, "Iniciando Task OpenThread...");
     xTaskCreate(ot_task_worker, "ot_task", 10240, xTaskGetCurrentTaskHandle(), 5, NULL);
+#else
+    /* Radio desligado: sem Thread e sem MQTT (dados so no serial). */
+    ESP_LOGW(TAG, "Thread DESATIVADO (APP_ENABLE_THREAD=0): radio desligado, MQTT nao sera usado");
+#endif
     
     //Criação da Task de Aplicação (Sensores + MQTT)
     ESP_LOGI(TAG, "Iniciando Task de Sensores...");
@@ -119,4 +212,4 @@ void app_main(void)
     }
 
     ESP_LOGI(TAG, "Main finalizada (Tasks rodando).");
-}
+}

@@ -38,8 +38,8 @@
 #include "risk_alert.h"
 #include "stats_utils.h"
 #include "env_limits.h"
-#include "esp_sleep.h"
 #include "esp_timer.h"
+#include "esp_task_wdt.h"
 
 static const char *TAG = "SENSOR_TASK";
 
@@ -57,9 +57,17 @@ static const char *TAG = "SENSOR_TASK";
 #define BURST_DURATION_MS          10000
 #define BURST_SAMPLES              (BURST_DURATION_MS / SAMPLE_INTERVAL_MS)
 
-/* Gas Index: periodo nominal 1 s. Com amostragem a cada 500 ms, um limiar
- * de exatamente 1.000 s fazia o update cair as vezes para 1.5 s (jitter). */
-#define SGP_UPDATE_MIN_US          950000LL
+/*
+ * SGP41 em modo de baixo consumo, so VOC (o NOx foi descartado): uma tarefa
+ * propria mede a cada 10 s exatos (GasIndexAlgorithm_SAMPLING_INTERVAL), com
+ * o heater ligado so ~170 ms. Em tarefa separada, o envio MQTT da tarefa de
+ * sensores nao atrasa mais o ritmo que o algoritmo da Sensirion espera.
+ */
+#define SGP_PERIOD_MS              10000
+#define SGP_TASK_STACK_SIZE        3072
+/* VOC so vale se o SGP41 deu leitura boa ha pouco (2 periodos e meio);
+ * senao vai como null. O NOx vai sempre como null. */
+#define SGP_STALE_US               25000000LL
 
 /* AS7341: ATIME=29, ASTEP=999 -> fundo de escala (29+1)*(999+1) = 30000 */
 #define AS7341_FULL_SCALE          30000.0f
@@ -151,20 +159,31 @@ static burst_hist_t burst_buffer[BURST_CIRCULAR_SIZE];
 static int burst_buffer_head = 0;
 static int burst_buffer_count = 0;
 
-// SGP41 follows the 1 s cadence expected by the Sensirion Gas Index Algorithm.
+// SGP41: escrito pela sgp_task, lido pela tarefa de sensores.
 static bool s_sgp41_ready = false;
-static bool s_sgp41_conditioned = false;
-static int32_t s_last_voc_index = 100;
-static int32_t s_last_nox_index = 1;
+static volatile int32_t s_last_voc_index = 100;
+/* int64 no RV32 sao duas palavras: escrita e leitura protegidas (sgp_task x
+ * sensor_task, mesma prioridade com time slicing) para nao ler meio valor. */
 static int64_t s_last_sgp_update_us = 0;
 static int64_t s_first_sgp_index_us = 0;
-static uint32_t s_sgp_ok_count = 0;
+static portMUX_TYPE s_sgp_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static void sgp_times_get(int64_t *last_us, int64_t *first_us)
+{
+    taskENTER_CRITICAL(&s_sgp_mux);
+    *last_us = s_last_sgp_update_us;
+    *first_us = s_first_sgp_index_us;
+    taskEXIT_CRITICAL(&s_sgp_mux);
+}
+static volatile uint32_t s_sgp_ok_count = 0;
+/* Compensacao do SGP41: UR/T locais do SHT40 (sem offset), da tarefa de sensores. */
+static volatile float s_comp_rh = 50.0f;
+static volatile float s_comp_t = 25.0f;
 static uint32_t s_mqtt_cycle_number = 0;
 
 // --- FORWARD DECLARATIONS ---
 
 static void initialize_hardware(i2c_master_bus_handle_t bus_handle);
-static void execute_hardware_reinit(i2c_master_bus_handle_t bus_handle) __attribute__((unused));
 static float read_microphone_db(void);
 static void execute_short_burst(int burst_index, int total_repeats, burst_hist_t *out_burst_mean);
 static void push_burst_to_history(const burst_hist_t *new_burst);
@@ -172,7 +191,6 @@ static void evaluate_flags(const burst_hist_t *mean, env_flags_t *f);
 static void print_burst_report(const burst_hist_t *mean, const env_flags_t *f, int burst_index, int total_bursts);
 static void publish_burst_mean(const burst_hist_t *mean, const env_flags_t *f, int burst_index, int total_bursts);
 static void process_long_cycle(const float *sums);
-static void execute_light_sleep(void) __attribute__((unused));
 
 // --- HELPERS ---
 
@@ -233,6 +251,39 @@ static const char *tag_ok(bool bad, bool valid, const char *bad_txt)
     return out[k];
 }
 
+// --- SGP41 (VOC, 10 s) ---
+
+static void sgp_task(void *arg)
+{
+    (void)arg;
+    esp_task_wdt_add(NULL);
+    TickType_t next = xTaskGetTickCount();
+
+    while (1) {
+        esp_task_wdt_reset();
+
+        /* Mesmo portao da tarefa de sensores: sem I2C durante o envio de um alerta. */
+        risk_alert_sensor_gate_enter();
+        int32_t voc = s_last_voc_index;
+        const esp_err_t err = sgp41_get_voc_index_low_power(s_comp_rh, s_comp_t, &voc);
+        risk_alert_sensor_gate_exit();
+
+        if (err == ESP_OK) {
+            const int64_t now_us = esp_timer_get_time();
+            s_last_voc_index = voc;
+            taskENTER_CRITICAL(&s_sgp_mux);
+            s_last_sgp_update_us = now_us;
+            if (s_first_sgp_index_us == 0) s_first_sgp_index_us = now_us;
+            taskEXIT_CRITICAL(&s_sgp_mux);
+            s_sgp_ok_count++;
+        } else {
+            ESP_LOGW(TAG, "SGP41 falhou: %s", esp_err_to_name(err));
+        }
+
+        vTaskDelayUntil(&next, pdMS_TO_TICKS(SGP_PERIOD_MS));
+    }
+}
+
 // --- MAIN TASK LOOP ---
 
 static void sensor_loop_task(void *pvParameters)
@@ -241,6 +292,19 @@ static void sensor_loop_task(void *pvParameters)
     setvbuf(stdout, NULL, _IONBF, 0);
 
     initialize_hardware(bus_handle);
+
+    if (s_sgp41_ready &&
+        xTaskCreate(sgp_task, "sgp_task", SGP_TASK_STACK_SIZE, NULL, SENSOR_TASK_PRIORITY, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "Falha criando a tarefa do SGP41");
+        s_sgp41_ready = false;
+    }
+
+    /*
+     * Watchdog (CONFIG_ESP_TASK_WDT_TIMEOUT_S = 30 s, com panico -> reinicio).
+     * O pior caso normal sem reset e um envio MQTT (~12 s) ou a espera pelo
+     * portao enquanto um alerta e enviado (~12 s); um I2C travado passa disso.
+     */
+    esp_task_wdt_add(NULL);
 
     while (1) {
         /* temp, humid, press, lux, mic, voc, nox, f1..f8, clear, nir */
@@ -264,7 +328,9 @@ static void sensor_loop_task(void *pvParameters)
              * sensores fica bloqueada aqui ate o QoS 1 ser confirmado, de
              * forma que nenhuma nova transacao I2C comece durante o envio.
              */
+            esp_task_wdt_reset();
             publish_burst_mean(&m, &flags, base_i + 1, BASE_REPEAT);
+            esp_task_wdt_reset();
 
             // 3. Acumula para o ciclo longo (ignorando bursts sem dado)
             const float v[17] = {m.temp, m.humid, m.press, m.lux, m.mic_db, m.voc, m.nox,
@@ -272,10 +338,6 @@ static void sensor_loop_task(void *pvParameters)
             for (int i = 0; i < 17; ++i) {
                 if (is_valid(v[i])) { sums[i] += v[i]; counts[i]++; }
             }
-
-            // 4. Light sleep (desativado)
-            // execute_light_sleep();
-            // execute_hardware_reinit(bus_handle);
         }
 
         for (int i = 0; i < 17; ++i) {
@@ -288,8 +350,11 @@ static void sensor_loop_task(void *pvParameters)
 // --- MODULAR SUBSYSTEM IMPLEMENTATIONS ---
 static void initialize_hardware(i2c_master_bus_handle_t bus_handle)
 {
-    gpio_reset_pin(SENSOR_PWR_PIN);
-    gpio_set_direction(SENSOR_PWR_PIN, GPIO_MODE_OUTPUT);
+    /*
+     * GPIO19 (TPS22918) ja foi ligado em app_main e NUNCA e desligado: a placa
+     * de sensores (e o microfone) fica sempre alimentada. Aqui so se garante o
+     * nivel alto; antes havia um gpio_reset_pin que soltava o pino por instantes.
+     */
     gpio_set_level(SENSOR_PWR_PIN, 1);
 
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
@@ -332,64 +397,19 @@ static void initialize_hardware(i2c_master_bus_handle_t bus_handle)
     const bool sht_first_ok = (sht40_read_data(&h) == ESP_OK);
     veml7700_read_als(&als_raw);
 
-    /*
-     * O NOx do SGP41 precisa de aproximadamente 10 s de conditioning.
-     * Como GPIO19 permanece ligado, fazemos essa etapa uma unica vez.
-     * Compensacao usa T/UR do SHT40 (recomendacao Sensirion).
-     */
-    if (s_sgp41_ready && !s_sgp41_conditioned) {
-        printf("  SGP41: conditioning de 10 s ");
-
-        bool conditioning_ok = true;
-        for (int i = 0; i < 10; ++i) {
-            uint16_t voc_raw = 0;
-            risk_alert_sensor_gate_enter();
-            esp_err_t err = sgp41_execute_conditioning(
-                sht_first_ok ? h.humidity : 50.0f,
-                sht_first_ok ? h.temperature : 25.0f,
-                &voc_raw);
-            risk_alert_sensor_gate_exit();
-
-            if (err != ESP_OK) {
-                conditioning_ok = false;
-                printf(C_RED "x" C_RST);
-            } else {
-                printf(".");
-            }
-
-            // execute_conditioning consome aproximadamente 50 ms.
-            vTaskDelay(pdMS_TO_TICKS(950));
-        }
-
-        s_sgp41_conditioned = conditioning_ok;
-        printf(" %s\n", conditioning_ok ? C_GRN "OK" C_RST
-                                        : C_YEL "com falhas (segue com retry)" C_RST);
+    /* Sem conditioning: ele so serve ao NOx, que nao e usado. */
+    if (sht_first_ok) {
+        s_comp_rh = h.humidity;
+        s_comp_t = h.temperature;
     }
 
+    taskENTER_CRITICAL(&s_sgp_mux);
     s_last_sgp_update_us = 0;
     s_first_sgp_index_us = 0;
+    taskEXIT_CRITICAL(&s_sgp_mux);
     s_sgp_ok_count = 0;
     printf(C_CYN LINE_EQ C_RST "\n");
     vTaskDelay(pdMS_TO_TICKS(100));
-}
-
-static void execute_hardware_reinit(i2c_master_bus_handle_t bus_handle)
-{
-    if (dps310_init(bus_handle) != ESP_OK) ESP_LOGE(TAG, "Falha DPS310 (reinit)");
-
-    if (sgp41_init(bus_handle) != ESP_OK) {
-        ESP_LOGE(TAG, "Falha SGP41 (reinit)");
-        s_sgp41_ready = false;
-    } else {
-        s_sgp41_ready = true;
-    }
-
-    if (veml7700_init(bus_handle) != ESP_OK) ESP_LOGE(TAG, "Falha VEML7700 (reinit)");
-    if (as7341_init(bus_handle) != ESP_OK) ESP_LOGE(TAG, "Falha AS7341 (reinit)");
-    if (sht40_init(bus_handle) != ESP_OK) ESP_LOGE(TAG, "Falha SHT40 (reinit)");
-
-    s_last_sgp_update_us = 0;
-    vTaskDelay(pdMS_TO_TICKS(50));
 }
 
 static float read_microphone_db(void)
@@ -400,11 +420,12 @@ static float read_microphone_db(void)
 
 static bool gas_index_ready(void)
 {
-    if (!s_sgp41_ready || s_first_sgp_index_us == 0) return false;
+    int64_t last_us, first_us;
+    sgp_times_get(&last_us, &first_us);
+    if (!s_sgp41_ready || first_us == 0) return false;
     /* Conditioning com falha nao bloqueia para sempre: depois de 10
      * leituras boas consideramos o sensor operando. */
-    if (!s_sgp41_conditioned && s_sgp_ok_count < 10) return false;
-    return (esp_timer_get_time() - s_first_sgp_index_us) >= (int64_t)GAS_INDEX_WARMUP_S * 1000000LL;
+    return (esp_timer_get_time() - first_us) >= (int64_t)GAS_INDEX_WARMUP_S * 1000000LL;
 }
 
 static void execute_short_burst(int burst_index, int total_repeats, burst_hist_t *out)
@@ -427,6 +448,7 @@ static void execute_short_burst(int burst_index, int total_repeats, burst_hist_t
     TickType_t next_sample_tick = xTaskGetTickCount();
 
     for (int s = 0; s < BURST_SAMPLES; ++s) {
+        esp_task_wdt_reset();
         float t_dps = 0.0f, press = 0.0f;
         uint16_t als_raw = 0;
         sht40_reading_t sht = {0};
@@ -445,36 +467,12 @@ static void execute_short_burst(int burst_index, int total_repeats, burst_hist_t
         const esp_err_t sht_ret = sht40_read_data(&sht);
         const esp_err_t as_ret = as7341_read_all_channels(&sp);
 
-        /*
-         * Os demais sensores continuam em 2 Hz.
-         * O SGP41/Gas Index e atualizado a cada ~1 s.
-         */
-        const int64_t now_us = esp_timer_get_time();
-        if (s_sgp41_ready &&
-            (s_last_sgp_update_us == 0 ||
-             (now_us - s_last_sgp_update_us) >= SGP_UPDATE_MIN_US)) {
-
-            /* Compensacao com os valores LOCAIS do SHT40 (sem offset):
-             * e o ar em volta do SGP41 que importa. */
-            const float comp_h = (sht_ret == ESP_OK) ? sht.humidity : 50.0f;
-            const float comp_t = (sht_ret == ESP_OK) ? sht.temperature
-                               : (dps_ret == ESP_OK) ? t_dps : 25.0f;
-
-            int32_t voc = s_last_voc_index;
-            int32_t nox = s_last_nox_index;
-
-            const esp_err_t sgp_err = sgp41_get_indices(comp_h, comp_t, &voc, &nox);
-
-            if (sgp_err == ESP_OK) {
-                s_last_voc_index = voc;
-                s_last_nox_index = nox;
-                s_last_sgp_update_us = now_us;
-                if (s_first_sgp_index_us == 0) s_first_sgp_index_us = now_us;
-                s_sgp_ok_count++;
-            } else {
-                ESP_LOGW(TAG, "SGP41 falhou; mantendo VOC=%" PRId32 " NOx=%" PRId32,
-                         s_last_voc_index, s_last_nox_index);
-            }
+        /* Compensacao do SGP41 (lida pela sgp_task a cada 10 s) */
+        if (sht_ret == ESP_OK) {
+            s_comp_rh = sht.humidity;
+            s_comp_t = sht.temperature;
+        } else if (dps_ret == ESP_OK) {
+            s_comp_t = t_dps;
         }
 
         risk_alert_sensor_gate_exit();
@@ -491,8 +489,13 @@ static void execute_short_burst(int burst_index, int total_repeats, burst_hist_t
         b_lux[s]      = (veml_ret == ESP_OK) ? veml7700_raw_to_lux(als_raw) : INVALID_F;
         if (veml_ret == ESP_OK && als_raw >= 65535) veml_sat = true;
         b_mic[s]      = current_db;
-        b_voc[s]      = (float)s_last_voc_index;
-        b_nox[s]      = (float)s_last_nox_index;
+        int64_t sgp_last_us, sgp_first_us;
+        sgp_times_get(&sgp_last_us, &sgp_first_us);
+        const bool sgp_fresh = (sgp_last_us != 0) &&
+                               (esp_timer_get_time() - sgp_last_us) < SGP_STALE_US;
+        /* Indice 0 = algoritmo ainda no blackout inicial (faixa valida 1-500). */
+        b_voc[s]      = (sgp_fresh && s_last_voc_index > 0) ? (float)s_last_voc_index : INVALID_F;
+        b_nox[s]      = INVALID_F;   /* NOx descartado (modo baixo consumo) */
 
         const uint16_t spv[10] = {sp.f1, sp.f2, sp.f3, sp.f4, sp.f5, sp.f6, sp.f7, sp.f8, sp.clear, sp.nir};
         for (int c = 0; c < 10; ++c) {
@@ -501,22 +504,28 @@ static void execute_short_burst(int burst_index, int total_repeats, burst_hist_t
         }
 
 #if TERM_PRINT_EACH_SAMPLE
-        char a[12], b[12], c[12], d[12], e[12];
-        printf("  %02d | %5s | %5s | %5s | %7s | %7s | %4.1f | %3" PRId32 " | %3" PRId32 " | %5.0f %5.0f",
+        /* A linha inteira e montada antes e sai num printf so: em pedacos, uma
+         * linha "AI," da inferencia caia no meio e o monitor perdia a amostra. */
+        char a[12], b[12], c[12], d[12], e[12], f[12];
+        char line[192];
+        int n = snprintf(line, sizeof line, "  %02d | %5s | %5s | %5s | %7s | %7s | %4.1f | %3s | --- | %5.0f %5.0f",
                s + 1,
                fmt_val(a, sizeof a, b_temp[s], "%5.2f"),
                fmt_val(b, sizeof b, b_hum[s], "%5.1f"),
                fmt_val(c, sizeof c, b_temp_dps[s], "%5.2f"),
                fmt_val(d, sizeof d, is_valid(b_press[s]) ? b_press[s] / 100.0f : INVALID_F, "%7.2f"),
                fmt_val(e, sizeof e, b_lux[s], "%7.1f"),
-               current_db, s_last_voc_index, s_last_nox_index,
+               current_db, fmt_val(f, sizeof f, b_voc[s], "%3.0f"),
                is_valid(b_f[8][s]) ? b_f[8][s] : 0.0f,
                is_valid(b_f[9][s]) ? b_f[9][s] : 0.0f);
 #if TERM_PRINT_SPECTRAL_SAMPLE
-        printf("  | %.0f %.0f %.0f %.0f %.0f %.0f %.0f %.0f",
-               b_f[0][s], b_f[1][s], b_f[2][s], b_f[3][s], b_f[4][s], b_f[5][s], b_f[6][s], b_f[7][s]);
+        if (n > 0 && n < (int)sizeof line) {
+            n += snprintf(line + n, sizeof line - n, "  | %.0f %.0f %.0f %.0f %.0f %.0f %.0f %.0f",
+                          b_f[0][s], b_f[1][s], b_f[2][s], b_f[3][s], b_f[4][s], b_f[5][s], b_f[6][s], b_f[7][s]);
+        }
 #endif
-        printf("\n");
+        (void)n;
+        printf("%s\n", line);
 #endif
 
         vTaskDelayUntil(&next_sample_tick, pdMS_TO_TICKS(SAMPLE_INTERVAL_MS));
@@ -530,8 +539,8 @@ static void execute_short_burst(int burst_index, int total_repeats, burst_hist_t
     out->press     = mean_or_invalid(b_press, BURST_SAMPLES);
     out->lux       = mean_or_invalid(b_lux, BURST_SAMPLES);
     out->mic_db    = stats_mean_f(b_mic, BURST_SAMPLES, INVALID_F);
-    out->voc       = stats_mean_f(b_voc, BURST_SAMPLES, INVALID_F);
-    out->nox       = stats_mean_f(b_nox, BURST_SAMPLES, INVALID_F);
+    out->voc       = mean_or_invalid(b_voc, BURST_SAMPLES);
+    out->nox       = mean_or_invalid(b_nox, BURST_SAMPLES);
     out->f1    = mean_or_invalid(b_f[0], BURST_SAMPLES);
     out->f2    = mean_or_invalid(b_f[1], BURST_SAMPLES);
     out->f3    = mean_or_invalid(b_f[2], BURST_SAMPLES);
@@ -595,7 +604,7 @@ static void evaluate_flags(const burst_hist_t *m, env_flags_t *f)
 
     /* Antes do aquecimento o indice vale 0/100 fixo e gerava falso alarme */
     f->voc_elevated = f->gas_ready && m->voc >= FLAG_VOC_ELEVATED_INDEX;
-    f->nox_elevated = f->gas_ready && m->nox >= FLAG_NOX_ELEVATED_INDEX;
+    f->nox_elevated = false;   /* NOx descartado (modo baixo consumo) */
 
     f->audio_risk = f->audio_valid && f->audio.risk_active;
 
@@ -647,11 +656,10 @@ static void print_burst_report(const burst_hist_t *m, const env_flags_t *f, int 
     if (f->gas_ready) {
         printf("  VOC Index    %6.0f      (100 = media 24 h)           alerta >= %.0f  %s\n",
                m->voc, FLAG_VOC_ELEVATED_INDEX, tag_ok(f->voc_elevated, true, "ELEVADO"));
-        printf("  NOx Index    %6.0f      (1 = linha de base)          alerta >= %.0f  %s\n",
-               m->nox, FLAG_NOX_ELEVATED_INDEX, tag_ok(f->nox_elevated, true, "ELEVADO"));
+        printf("  NOx Index       ---      " C_DIM "(desativado: SGP41 em baixo consumo)" C_RST "\n");
     } else {
-        printf("  VOC/NOx      %6.0f / %.0f " C_YEL "(aquecendo/aprendendo, flags desativadas)" C_RST "\n",
-               m->voc, m->nox);
+        printf("  VOC          %s " C_YEL "(aquecendo/aprendendo, flag desativada)" C_RST "\n",
+               fmt_val(v1, sizeof v1, m->voc, "%6.0f"));
     }
 
     printf("  Espectro     F1 %.0f  F2 %.0f  F3 %.0f  F4 %.0f  F5 %.0f  F6 %.0f  F7 %.0f  F8 %.0f\n"
@@ -680,13 +688,16 @@ static void print_burst_report(const burst_hist_t *m, const env_flags_t *f, int 
         const int idx = (burst_buffer_head - burst_buffer_count + i + BURST_CIRCULAR_SIZE) % BURST_CIRCULAR_SIZE;
         const burst_hist_t *h = &burst_buffer[idx];
         char a[12], b[12], c[12], d[12];
-        printf("  %s%d%s        %6s  %6s  %7s  %6s  %5.1f  %4.0f %4.0f\n",
+        char e[12], g[12];
+        printf("  %s%d%s        %6s  %6s  %7s  %6s  %5.1f  %4s %4s\n",
                (i == burst_buffer_count - 1) ? C_BLD : "", i + 1, (i == burst_buffer_count - 1) ? " <" C_RST : "  ",
                fmt_val(a, sizeof a, h->temp, "%6.2f"),
                fmt_val(b, sizeof b, h->humid, "%6.1f"),
                fmt_val(c, sizeof c, is_valid(h->press) ? h->press / 100.0f : INVALID_F, "%7.1f"),
                fmt_val(d, sizeof d, h->lux, "%6.0f"),
-               h->mic_db, h->voc, h->nox);
+               h->mic_db,
+               fmt_val(e, sizeof e, h->voc, "%4.0f"),
+               fmt_val(g, sizeof g, h->nox, "%4.0f"));
     }
 
     /* Status geral - exatamente as mesmas flags enviadas no MQTT */
@@ -722,7 +733,7 @@ static void publish_burst_mean(
     ++s_mqtt_cycle_number;
 
     /* Valores invalidos vao como null no JSON */
-    char t_s[16], h_s[16], p_s[16], l_s[16], td_s[16], tr_s[16];
+    char t_s[16], h_s[16], p_s[16], l_s[16], td_s[16], tr_s[16], voc_s[16], nox_s[16];
 #define JNUM(buf, v, fmt) (is_valid(v) ? (snprintf(buf, sizeof buf, fmt, (double)(v)), buf) : "null")
 
     char payload[MQTT_PAYLOAD_MAX_LEN];
@@ -744,8 +755,8 @@ static void publish_burst_mean(
         "\"pressure_pa\":%s,"
         "\"lux\":%s,"
         "\"mic_db\":%.2f,"
-        "\"voc_index\":%.1f,"
-        "\"nox_index\":%.1f,"
+        "\"voc_index\":%s,"
+        "\"nox_index\":%s,"
         "\"f1\":%.0f,\"f2\":%.0f,\"f3\":%.0f,\"f4\":%.0f,"
         "\"f5\":%.0f,\"f6\":%.0f,\"f7\":%.0f,\"f8\":%.0f,"
         "\"clear\":%.0f,\"nir\":%.0f,"
@@ -782,8 +793,8 @@ static void publish_burst_mean(
         JNUM(p_s, m->press, "%.2f"),
         JNUM(l_s, m->lux, "%.2f"),
         m->mic_db,
-        m->voc,
-        m->nox,
+        JNUM(voc_s, m->voc, "%.1f"),
+        JNUM(nox_s, m->nox, "%.1f"),
         is_valid(m->f1) ? m->f1 : 0.0f, is_valid(m->f2) ? m->f2 : 0.0f,
         is_valid(m->f3) ? m->f3 : 0.0f, is_valid(m->f4) ? m->f4 : 0.0f,
         is_valid(m->f5) ? m->f5 : 0.0f, is_valid(m->f6) ? m->f6 : 0.0f,
@@ -851,22 +862,6 @@ static void publish_burst_mean(
     audio_ml_resume();
 }
 
-static void execute_light_sleep(void)
-{
-    const int BASE_SLEEP_MS = 10000;
-    printf("\n> Dormindo por %d segundos...\n", BASE_SLEEP_MS / 1000);
-    vTaskDelay(pdMS_TO_TICKS(50));
-
-    esp_err_t t_res = esp_sleep_enable_timer_wakeup(((uint64_t)BASE_SLEEP_MS) * 1000ULL);
-    esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);
-
-    if (t_res == ESP_OK) {
-        esp_light_sleep_start();
-    } else {
-        vTaskDelay(pdMS_TO_TICKS(BASE_SLEEP_MS));
-    }
-}
-
 static void process_long_cycle(const float *avg)
 {
     longa_t L = {
@@ -888,17 +883,17 @@ static void process_long_cycle(const float *avg)
     }
     const float var_temp_buf = stats_variance_f(temp_buf, buffer_count, INVALID_F);
 
-    char a[16], b[16], c[16], d[16];
+    char a[16], b[16], c[16], d[16], e[16], g[16];
     printf("\n" C_CYN LINE_EQ "\n" C_RST C_BLD " CICLO LONGO" C_RST "  media de %d bursts (~%d s)\n",
            BASE_REPEAT, BASE_REPEAT * BURST_DURATION_MS / 1000);
-    printf("  T %s C | UR %s %% | P %s hPa | Lux %s | %5.1f dB | VOC %.0f | NOx %.0f\n",
+    printf("  T %s C | UR %s %% | P %s hPa | Lux %s | %5.1f dB | VOC %s | NOx %s\n",
            fmt_val(a, sizeof a, L.temp, "%.2f"),
            fmt_val(b, sizeof b, L.humid, "%.1f"),
            fmt_val(c, sizeof c, is_valid(L.press) ? L.press / 100.0f : INVALID_F, "%.2f"),
            fmt_val(d, sizeof d, L.lux, "%.1f"),
            is_valid(L.mic_db) ? L.mic_db : 0.0f,
-           is_valid(L.voc) ? L.voc : 0.0f,
-           is_valid(L.nox) ? L.nox : 0.0f);
+           fmt_val(e, sizeof e, L.voc, "%.0f"),
+           fmt_val(g, sizeof g, L.nox, "%.0f"));
     printf("  Ultimos %d ciclos longos: sd T = %.3f C\n", buffer_count, sqrtf(var_temp_buf));
     printf(C_CYN LINE_EQ C_RST "\n");
 }

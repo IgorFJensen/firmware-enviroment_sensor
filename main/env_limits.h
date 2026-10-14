@@ -32,8 +32,10 @@
 #define FLAG_TEMP_STDDEV_LIMIT_C   1.0f
 
 /* Gas Index: a Sensirion recomenda ignorar os indices no inicio
- * (blackout de ~45 s do algoritmo + aprendizado). */
-#define GAS_INDEX_WARMUP_S         60
+ * (blackout de ~45 s do algoritmo + aprendizado). Com o SGP41 em baixo
+ * consumo (1 amostra a cada 10 s) o aprendizado e 10x mais lento: com 60 s
+ * o indice ja subia para 160+ e dispararia VOC_ELEVADO falso. */
+#define GAS_INDEX_WARMUP_S         900
 
 /* ------------------------------------------------------------------
  * Calibracao de temperatura

@@ -23,7 +23,7 @@ static bool algorithms_initialized = false;
 
 #define SGP41_ADDR             0x59
 #define SGP41_I2C_HZ           100000
-#define I2C_TIMEOUT_MS         1000
+#define I2C_TIMEOUT_MS         100    /* antes 1000: com 3 tentativas, I2C travado segurava o portao ~15 s */
 #define SGP41_RETRY_COUNT      3
 #define SGP41_RETRY_DELAY_MS   5
 
@@ -99,7 +99,8 @@ static esp_err_t sgp41_init_algorithms(void)
     GasIndexAlgorithm_init(&nox_algorithm_params, GasIndexAlgorithm_ALGORITHM_TYPE_NOX);
     algorithms_initialized = true;
 
-    ESP_LOGI(TAG, "Sensirion Gas Index Algorithms inicializados (periodo nominal 1 s).");
+    ESP_LOGI(TAG, "Gas Index VOC inicializado (periodo %.0f s).",
+             (double)GasIndexAlgorithm_SAMPLING_INTERVAL);
     return ESP_OK;
 }
 
@@ -154,6 +155,21 @@ esp_err_t sgp41_self_test(uint16_t *test_result)
     return ESP_OK;
 }
 
+/*
+ * Converte UR/T de compensacao para ticks do SGP41, limitando a faixa do
+ * sensor (0-100 %, -45 a 130 C). Converter float fora da faixa para uint16_t
+ * e comportamento indefinido em C.
+ */
+static void sgp41_comp_ticks(float rh, float t, uint16_t *rh_ticks, uint16_t *t_ticks)
+{
+    if (!(rh >= 0.0f)) rh = 0.0f;          /* tambem pega NaN */
+    if (rh > 100.0f) rh = 100.0f;
+    if (!(t >= -45.0f)) t = -45.0f;
+    if (t > 130.0f) t = 130.0f;
+    *rh_ticks = (uint16_t)(rh * 65535.0f / 100.0f + 0.5f);
+    *t_ticks = (uint16_t)((t + 45.0f) * 65535.0f / 175.0f + 0.5f);
+}
+
 esp_err_t sgp41_execute_conditioning(
     float humidity_percent,
     float temperature_celsius,
@@ -166,8 +182,8 @@ esp_err_t sgp41_execute_conditioning(
         return ESP_ERR_INVALID_STATE;
     }
 
-    uint16_t rh_val = (uint16_t)(humidity_percent * 65535.0f / 100.0f);
-    uint16_t t_val = (uint16_t)((temperature_celsius + 45.0f) * 65535.0f / 175.0f);
+    uint16_t rh_val, t_val;
+    sgp41_comp_ticks(humidity_percent, temperature_celsius, &rh_val, &t_val);
 
     uint8_t cmd[8];
     cmd[0] = 0x26;
@@ -208,8 +224,8 @@ esp_err_t sgp41_measure_raw(
         return ESP_ERR_INVALID_STATE;
     }
 
-    uint16_t rh_val = (uint16_t)(humidity_percent * 65535.0f / 100.0f);
-    uint16_t t_val = (uint16_t)((temperature_celsius + 45.0f) * 65535.0f / 175.0f);
+    uint16_t rh_val, t_val;
+    sgp41_comp_ticks(humidity_percent, temperature_celsius, &rh_val, &t_val);
 
     uint8_t cmd[8];
     cmd[0] = 0x26;
@@ -269,5 +285,56 @@ esp_err_t sgp41_get_indices(
 
     GasIndexAlgorithm_process(&voc_algorithm_params, (int32_t)voc_raw, voc_index);
     GasIndexAlgorithm_process(&nox_algorithm_params, (int32_t)nox_raw, nox_index);
+    return ESP_OK;
+}
+
+esp_err_t sgp41_turn_heater_off(void)
+{
+    if (sgp41_handle == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    /* sgp4x_turn_heater_off (0x3615): sem resposta, ~1 ms. */
+    const uint8_t cmd[2] = {0x36, 0x15};
+    esp_err_t err = ESP_FAIL;
+    for (int attempt = 0; attempt < SGP41_RETRY_COUNT && err != ESP_OK; ++attempt) {
+        err = i2c_master_transmit(sgp41_handle, cmd, sizeof(cmd), I2C_TIMEOUT_MS);
+    }
+    vTaskDelay(pdMS_TO_TICKS(2));
+    return err;
+}
+
+esp_err_t sgp41_get_voc_index_low_power(
+    float humidity_percent,
+    float temperature_celsius,
+    int32_t *voc_index)
+{
+    if (voc_index == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!algorithms_initialized) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    /*
+     * Modo de baixo consumo (nota de aplicacao SGP40/SGP41, VOC a cada 10 s):
+     * 1a medida liga o heater (resultado descartado), espera completar
+     * ~170 ms de aquecimento, 2a medida vale, e o heater e desligado.
+     */
+    uint16_t voc_raw = 0;
+    uint16_t nox_raw = 0;
+    esp_err_t err = sgp41_measure_raw(humidity_percent, temperature_celsius, &voc_raw, &nox_raw);
+    if (err == ESP_OK) {
+        vTaskDelay(pdMS_TO_TICKS(120));   /* + 50 ms da medida = ~170 ms */
+        err = sgp41_measure_raw(humidity_percent, temperature_celsius, &voc_raw, &nox_raw);
+    }
+    const esp_err_t off_err = sgp41_turn_heater_off();
+    if (err != ESP_OK) {
+        return err;
+    }
+    if (off_err != ESP_OK) {
+        ESP_LOGW(TAG, "Falha desligando o heater: %s", esp_err_to_name(off_err));
+    }
+
+    GasIndexAlgorithm_process(&voc_algorithm_params, (int32_t)voc_raw, voc_index);
     return ESP_OK;
 }

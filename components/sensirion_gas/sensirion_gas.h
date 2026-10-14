@@ -69,7 +69,14 @@ typedef int32_t fix16_t;
 
 #define GasIndexAlgorithm_ALGORITHM_TYPE_VOC (0)
 #define GasIndexAlgorithm_ALGORITHM_TYPE_NOX (1)
-#define GasIndexAlgorithm_SAMPLING_INTERVAL (1.)
+/*
+ * EnvSens: periodo de amostragem em segundos. 10 s = modo de baixo consumo do
+ * VOC (nota de aplicacao Sensirion: heater ligado so ~170 ms a cada 10 s).
+ * O NOx exige 1 s com heater sempre ligado e nao e usado no EnvSens.
+ */
+#ifndef GasIndexAlgorithm_SAMPLING_INTERVAL
+#define GasIndexAlgorithm_SAMPLING_INTERVAL (10.)
+#endif
 #define GasIndexAlgorithm_INITIAL_BLACKOUT (45.)
 #define GasIndexAlgorithm_INDEX_GAIN (230.)
 #define GasIndexAlgorithm_SRAW_STD_INITIAL (50.)

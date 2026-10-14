@@ -644,6 +644,22 @@ static void GasIndexAlgorithm__mean_variance_estimator___calculate_gamma(
     }
 }
 
+/*
+ * EnvSens: multiplicacao fix16 saturada. Com SAMPLING_INTERVAL = 10 s o
+ * Gamma_Mean inicial fica ~7x maior (170 em vez de 24) e Gamma_Mean*delta
+ * passava de 32767: fix16_mul devolvia FIX16_OVERFLOW (-32768) e a media
+ * pulava -4096 por amostra (indice falso). Aqui o produto e feito em 64 bits
+ * e limitado a faixa do fix16, o que preserva o sinal e o resto da conta.
+ */
+static fix16_t fix16_mul_sat(fix16_t a, fix16_t b) {
+    int64_t p = (int64_t)a * (int64_t)b;
+    p += (p >= 0) ? 0x8000 : -0x8000;   /* arredonda como fix16_mul */
+    p /= 65536;
+    if (p > 0x7FFFFFFF) return (fix16_t)0x7FFFFFFF;
+    if (p < -0x7FFFFFFF) return (fix16_t)-0x7FFFFFFF;
+    return (fix16_t)p;
+}
+
 static void GasIndexAlgorithm__mean_variance_estimator__process(
     GasIndexAlgorithmParams* params, fix16_t sraw) {
 
@@ -691,19 +707,19 @@ static void GasIndexAlgorithm__mean_variance_estimator__process(
                         (fix16_mul(
                             F16(GasIndexAlgorithm_MEAN_VARIANCE_ESTIMATOR__GAMMA_SCALING),
                             additional_scaling)))))) +
-                (fix16_mul(
+                (fix16_mul_sat(
                     (fix16_div(
-                        (fix16_mul(
+                        (fix16_mul_sat(
                             params->m_Mean_Variance_Estimator__Gamma_Variance,
                             delta_sgp)),
                         additional_scaling)),
                     delta_sgp))))));
         params->m_Mean_Variance_Estimator___Mean =
             (params->m_Mean_Variance_Estimator___Mean +
-             (fix16_div(
-                 (fix16_mul(params->m_Mean_Variance_Estimator__Gamma_Mean,
-                            delta_sgp)),
-                 F16(GasIndexAlgorithm_MEAN_VARIANCE_ESTIMATOR__ADDITIONAL_GAMMA_MEAN_SCALING))));
+             (fix16_mul_sat(
+                 (fix16_div(params->m_Mean_Variance_Estimator__Gamma_Mean,
+                            F16(GasIndexAlgorithm_MEAN_VARIANCE_ESTIMATOR__ADDITIONAL_GAMMA_MEAN_SCALING))),
+                 delta_sgp)));
     }
 }
 

@@ -16,9 +16,18 @@ ml/dataset/*
 # --- ML: ambiente Python e artefatos de treino ---
 ml/.venv/
 ml/build/
+ml/build_v7*/
+ml/build_v8*/
+ml/build_v7_v61.tflite
 ml/runs/
 __pycache__/
 *.pyc
 
 # --- diversos ---
 *.zip
+
+# --- gravacoes de audio (tools/record.py): grandes e privadas ---
+recordings/
+
+# --- logs do tools/monitor.py ---
+logs/

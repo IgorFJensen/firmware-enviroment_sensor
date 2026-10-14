@@ -164,16 +164,25 @@ esp_err_t veml7700_init(i2c_master_bus_handle_t i2c_handle) {
         return ESP_FAIL;
     }
 
-    veml7700_set_power_state(VEML7700_POWER_ON);
+    /* Antes os erros eram ignorados e o init dizia "OK" sem o sensor. */
+    esp_err_t err = veml7700_set_power_state(VEML7700_POWER_ON);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "VEML7700 nao responde: %s", esp_err_to_name(err));
+        return err;
+    }
     vTaskDelay(pdMS_TO_TICKS(5));
 
-    veml7700_set_gain(VEML7700_GAIN_X1);
-    veml7700_set_integration_time(VEML7700_IT_50MS);
-    veml7700_set_interrupt_enable(VEML7700_INTERRUPT_DISABLE);
+    err = veml7700_set_gain(VEML7700_GAIN_X1);
+    if (err == ESP_OK) err = veml7700_set_integration_time(VEML7700_IT_50MS);
+    if (err == ESP_OK) err = veml7700_set_interrupt_enable(VEML7700_INTERRUPT_DISABLE);
 
     /* PSM4 atualiza a leitura apenas a cada ~4,1 s; o burst amostra a cada 500 ms. */
-    veml7700_set_power_save_mode(VEML7700_PSM_MODE1);
-    veml7700_enable_power_save(VEML7700_PSM_DISABLE);
+    if (err == ESP_OK) err = veml7700_set_power_save_mode(VEML7700_PSM_MODE1);
+    if (err == ESP_OK) err = veml7700_enable_power_save(VEML7700_PSM_DISABLE);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Falha configurando o VEML7700: %s", esp_err_to_name(err));
+        return err;
+    }
 
     ESP_LOGI(TAG, "VEML7700 pronto.");
     return ESP_OK;
@@ -274,9 +283,9 @@ float veml7700_raw_to_lux(uint16_t raw)
      * Correcao de nao-linearidade da Vishay (app note "Designing the
      * VEML7700 Into an Application"): acima de ~1000 lx a resposta deixa
      * de ser linear e a leitura fica BAIXA sem esta correcao.
+     * Aplicada em TODA a faixa (abaixo de ~100 lx e ~x1,0023): aplicar so
+     * acima de 1000 lx criava um salto de 7,5 % (999 lx -> 999, 1001 -> 1076).
      */
-    if (lux > 1000.0f) {
-        lux = (((6.0135e-13f * lux - 9.3924e-9f) * lux + 8.1488e-5f) * lux + 1.0023f) * lux;
-    }
+    lux = (((6.0135e-13f * lux - 9.3924e-9f) * lux + 8.1488e-5f) * lux + 1.0023f) * lux;
     return lux;
 }

@@ -28,6 +28,38 @@ static SemaphoreHandle_t s_publish_mutex = NULL;
 static volatile bool s_mqtt_connected = false;
 static bool s_mqtt_started = false;
 
+/*
+ * Ultimos msg_id confirmados (PUBACK). Antes qualquer PUBACK liberava a espera:
+ * a confirmacao atrasada de uma publicacao anterior (que deu timeout) podia
+ * "confirmar" a publicacao atual sem o broker ter recebido.
+ */
+#define ACKED_RING_SIZE 8
+static volatile int s_acked_ids[ACKED_RING_SIZE];
+static volatile unsigned s_acked_head = 0;
+static portMUX_TYPE s_acked_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static void remember_ack(int msg_id)
+{
+    portENTER_CRITICAL(&s_acked_mux);
+    s_acked_ids[s_acked_head % ACKED_RING_SIZE] = msg_id;
+    s_acked_head++;
+    portEXIT_CRITICAL(&s_acked_mux);
+}
+
+static bool was_acked(int msg_id)
+{
+    bool found = false;
+    portENTER_CRITICAL(&s_acked_mux);
+    for (int i = 0; i < ACKED_RING_SIZE; ++i) {
+        if (s_acked_ids[i] == msg_id) {
+            found = true;
+            break;
+        }
+    }
+    portEXIT_CRITICAL(&s_acked_mux);
+    return found;
+}
+
 static void mqtt_event_handler(
     void *handler_args,
     esp_event_base_t base,
@@ -63,6 +95,7 @@ static void mqtt_event_handler(
         break;
 
     case MQTT_EVENT_PUBLISHED:
+        remember_ack(event->msg_id);
         if (s_mqtt_events != NULL) {
             xEventGroupSetBits(s_mqtt_events, MQTT_PUBLISHED_BIT);
         }
@@ -70,11 +103,12 @@ static void mqtt_event_handler(
         break;
 
     case MQTT_EVENT_ERROR:
-        s_mqtt_connected = false;
-        if (s_mqtt_events != NULL) {
-            xEventGroupClearBits(s_mqtt_events, MQTT_CONNECTED_BIT);
-            xEventGroupSetBits(s_mqtt_events, MQTT_DISCONNECTED_BIT);
-        }
+        /*
+         * So registra. O estado de conexao vem de CONNECTED/DISCONNECTED: quando
+         * o erro derruba o TCP, o cliente emite DISCONNECTED logo em seguida.
+         * Antes um erro que nao derrubava a conexao bloqueava todos os envios
+         * ate um novo CONNECTED, que podia nunca vir.
+         */
         ESP_LOGE(TAG, "Erro no MQTT");
         if (event->error_handle != NULL &&
             event->error_handle->error_type == MQTT_ERROR_TYPE_TCP_TRANSPORT) {
@@ -117,6 +151,14 @@ void mqtt_app_start(void)
         .credentials.client_id = MQTT_CLIENT_ID,
         .credentials.authentication.password = MQTT_PASSWORD,
         .session.keepalive = 60,
+        /*
+         * Reenvio de QoS 1 sem PUBACK. O padrao do esp-mqtt e 1 s, mas como
+         * Sleepy End Device o PUBACK so chega no proximo poll (1 s): quase
+         * toda mensagem era reenviada (duplicatas e mais picos de TX, a causa
+         * do brownout). 5 s > 3 polls. Duplicatas que ainda escaparem tem o
+         * mesmo alert_seq / cycle e podem ser descartadas no consumidor.
+         */
+        .session.message_retransmit_timeout = 5000,
     };
 
     s_mqtt_client = esp_mqtt_client_init(&mqtt_cfg);
@@ -155,6 +197,11 @@ bool mqtt_is_connected(void)
     return s_mqtt_connected;
 }
 
+bool mqtt_is_started(void)
+{
+    return s_mqtt_started;
+}
+
 static esp_err_t publish_and_wait(
     const char *topic,
     const char *payload,
@@ -189,20 +236,29 @@ static esp_err_t publish_and_wait(
              msg_id,
              (unsigned)len);
 
-    const EventBits_t bits = xEventGroupWaitBits(
-        s_mqtt_events,
-        MQTT_PUBLISHED_BIT | MQTT_DISCONNECTED_BIT,
-        pdTRUE,
-        pdFALSE,
-        pdMS_TO_TICKS(timeout_ms));
+    /* Espera o PUBACK DESTE msg_id; PUBACKs de outras mensagens sao ignorados. */
+    const TickType_t t0 = xTaskGetTickCount();
+    const TickType_t limit = pdMS_TO_TICKS(timeout_ms);
+    while (!was_acked(msg_id)) {
+        const TickType_t elapsed = xTaskGetTickCount() - t0;
+        if (elapsed >= limit) {
+            break;
+        }
+        const EventBits_t bits = xEventGroupWaitBits(
+            s_mqtt_events,
+            MQTT_PUBLISHED_BIT | MQTT_DISCONNECTED_BIT,
+            pdTRUE,
+            pdFALSE,
+            limit - elapsed);
 
-    if ((bits & MQTT_PUBLISHED_BIT) != 0U) {
-        return ESP_OK;
+        if ((bits & MQTT_DISCONNECTED_BIT) != 0U && !was_acked(msg_id)) {
+            ESP_LOGW(TAG, "MQTT desconectou durante a publicacao");
+            return ESP_ERR_INVALID_STATE;
+        }
     }
 
-    if ((bits & MQTT_DISCONNECTED_BIT) != 0U) {
-        ESP_LOGW(TAG, "MQTT desconectou durante a publicacao");
-        return ESP_ERR_INVALID_STATE;
+    if (was_acked(msg_id)) {
+        return ESP_OK;
     }
 
     ESP_LOGW(TAG,
