@@ -1,105 +1,23 @@
-# TinyML acústico — primeira etapa
+# IA de áudio do EnvSens
 
-Objetivo inicial: classificar janelas de 1 segundo em 5 classes observáveis:
+Treino no PC; a placa recebe só o modelo INT8 (`components/tinyml_model/model_data.cc`).
 
-1. `background`
-2. `normal_speech`
-3. `scream_panic`
-4. `cry_groan`
-5. `laugh_positive`
+| Arquivo | Para que serve |
+|---|---|
+| `train_v7.py` | **Modelo atual em desenvolvimento (V7).** Normalização pela média global do log-mel, negativos não-fala (ESC-50, ruídos), gravações do aparelho (`recordings/`). |
+| `prepare_cremad_v61_voicevote.py` | Gera o dataset e o manifest da V6.1 (`dataset/voicevote_v61_manifest.csv`, usado também pela V7). |
+| `train_cremad_v61_voicevote_binary.py` | Treino da V6.1 (modelo que está na placa hoje). |
+| `quantize_v61_int8.py` | Quantização INT8 da V6.1. |
+| `export_dsp_constants.py` | Gera `components/tinyml_runtime/dsp_constants.h` (janela Hann e filtros mel). |
+| `evaluate_risk_threshold.py`, `compare_v6_v61_common_test.py` | Avaliação de limiares e comparação V6 × V6.1. |
+| `legacy/` | Versões antigas (5 classes, V1–V6), mantidas só como histórico do TCC. |
 
-O treino ocorre no PC. O ESP32-C6 receberá apenas o modelo INT8 e o pipeline DSP equivalente.
+Passo a passo completo do treino e da exportação da V7: `docs/tcc-contexto.md`, seção 5.1.
 
-## 1. Ambiente Python
-
-```bash
-cd ml
-python3 -m venv .venv
-source .venv/bin/activate
-pip install --upgrade pip
-pip install -r requirements.txt
-```
-
-## 2. Dataset
-
-Coloque WAVs em:
-
-```text
-dataset/raw/
-├── background/
-├── normal_speech/
-├── scream_panic/
-├── cry_groan/
-└── laugh_positive/
-```
-
-Use nomes iniciados pelo ID do falante:
-
-```text
-spk01__grito_001.wav
-spk01__fala_001.wav
-spk02__choro_001.wav
-```
-
-Isso permite split `speaker-disjoint`, evitando que a mesma voz apareça em treino e teste.
-
-Para uma coleta rápida usando o microfone do PC:
+Ambiente Python no PC: `~/venvs/tcc-ml` (TensorFlow 2.20 CPU).
 
 ```bash
-python collect_pc.py normal_speech --speaker spk01 --count 20
+~/venvs/tcc-ml/bin/python ml/train_v7.py --cremad ~/Documents/datasets/CREMA-D/AudioWAV \
+  --esc50 ~/data/esc50 --esc50-csv ~/data/esc50.csv --recordings recordings \
+  --baseline ml/build_v7_v61.tflite --out ml/build_v7
 ```
-
-Para o dataset final, prefira capturar com o mesmo caminho acústico do produto/ICS-43434.
-
-## 3. Padronização
-
-```bash
-python prepare_dataset.py
-```
-
-O script converte para mono, 16 kHz, PCM16 e janelas de 1 segundo sem normalização de pico por clip.
-
-## 4. Treino + quantização INT8
-
-```bash
-python train_acoustic.py
-```
-
-Arquivos principais gerados:
-
-```text
-build/acoustic_best.keras
-build/acoustic_int8.tflite
-build/model_metadata.json
-```
-
-O script também imprime tamanho do `.tflite`, matriz de confusão e accuracy do modelo INT8.
-
-## 5. Exportar para o firmware
-
-```bash
-python export_model.py
-```
-
-Isso substitui:
-
-```text
-../components/tinyml_model/model_data.cc
-```
-
-**Importante:** nesta versão starter o firmware ainda não instancia o `MicroInterpreter`. Depois do primeiro modelo, a próxima etapa é implementar Log-Mel no C6 com os mesmos parâmetros de `config.py` e então conectar `esp-tflite-micro`.
-
-## Parâmetros congelados do DSP
-
-```text
-Sample rate:   16000 Hz
-Janela:        1.0 s
-Frame:         480 amostras (30 ms)
-Hop:           320 amostras (20 ms)
-FFT:           512
-Mel bins:      32
-Faixa Mel:     80 .. 7600 Hz
-Entrada CNN:   49 x 32 x 1
-```
-
-Qualquer mudança aqui precisa ser reproduzida exatamente no firmware.

@@ -16,6 +16,8 @@ ml/dataset/*
 # --- ML: ambiente Python e artefatos de treino ---
 ml/.venv/
 ml/build/
+ml/build_v7*/
+ml/build_v7_v61.tflite
 ml/runs/
 __pycache__/
 *.pyc
