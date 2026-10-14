@@ -82,7 +82,7 @@ static void as7341_dump_smux(void);
 #define AS7341_ENABLE_SP_EN     (1 << 1)
 #define AS7341_ENABLE_SMUXEN    (1 << 4)
 
-#define AS7341_CFG0_BANK        (1 << 6)
+#define AS7341_CFG0_BANK        (1 << 4)   /* REG_BANK (antes 1<<6, bit errado) */
 
 #define AS7341_STATUS2_AVALID   (1 << 6)
 
@@ -146,24 +146,23 @@ static esp_err_t as7341_read_reg(uint8_t reg, uint8_t *value)
     );
 }
 
-static esp_err_t as7341_read_reg16(uint8_t reg, uint16_t *value)
+/*
+ * Le ASTATUS (0x94) + CH0..CH5 (0x95-0xA0) numa unica transacao. Pelo
+ * datasheet, ler o ASTATUS trava (latch) os 12 bytes de dados: os 6 canais
+ * vem da MESMA integracao. Antes cada canal era lido separado, com a medicao
+ * ainda rodando, e podiam vir de integracoes diferentes.
+ */
+#define AS7341_REG_ASTATUS      0x94
+static esp_err_t as7341_read_channels(uint16_t ch[6])
 {
-    uint8_t buf[2];
-
-    esp_err_t ret = i2c_master_transmit_receive(
-        as7341_handle,
-        &reg,
-        1,
-        buf,
-        2,
-        1000
-    );
-
-    if (ret == ESP_OK) {
-        *value = ((uint16_t)buf[1] << 8) | buf[0];
+    uint8_t reg = AS7341_REG_ASTATUS;
+    uint8_t buf[13];
+    esp_err_t ret = i2c_master_transmit_receive(as7341_handle, &reg, 1, buf, sizeof(buf), 1000);
+    if (ret != ESP_OK) return ret;
+    for (int i = 0; i < 6; ++i) {
+        ch[i] = ((uint16_t)buf[2 + 2 * i] << 8) | buf[1 + 2 * i];
     }
-
-    return ret;
+    return ESP_OK;
 }
 
 /* (forward declaration moved earlier) */
@@ -399,7 +398,7 @@ esp_err_t as7341_init(i2c_master_bus_handle_t i2c_bus)
     as7341_write_reg(AS7341_REG_ATIME, 29);
     as7341_write_reg(AS7341_REG_ASTEP_L, 0xE7);
     as7341_write_reg(AS7341_REG_ASTEP_H, 0x03);
-    as7341_write_reg(AS7341_REG_CFG1, 0x06); // Gain 64x
+    as7341_write_reg(AS7341_REG_CFG1, 0x06); // AGAIN=6 -> ganho 32x (7 seria 64x)
 
     ESP_LOGI(TAG, "AS7341 inicializado e registrado com sucesso");
     return ESP_OK;
@@ -431,10 +430,12 @@ esp_err_t as7341_read_all_channels(
         return ret;
     }
 
-    if (as7341_read_reg16(AS7341_REG_CH0_DATA_L, &data->f1) != ESP_OK) { ESP_LOGE(TAG, "Erro leitura f1"); return ESP_FAIL; }
-    if (as7341_read_reg16(AS7341_REG_CH1_DATA_L, &data->f2) != ESP_OK) { ESP_LOGE(TAG, "Erro leitura f2"); return ESP_FAIL; }
-    if (as7341_read_reg16(AS7341_REG_CH2_DATA_L, &data->f3) != ESP_OK) { ESP_LOGE(TAG, "Erro leitura f3"); return ESP_FAIL; }
-    if (as7341_read_reg16(AS7341_REG_CH3_DATA_L, &data->f4) != ESP_OK) { ESP_LOGE(TAG, "Erro leitura f4"); return ESP_FAIL; }
+    uint16_t ch[6];
+    if (as7341_read_channels(ch) != ESP_OK) { ESP_LOGE(TAG, "Erro leitura F1-F4"); return ESP_FAIL; }
+    data->f1 = ch[0];
+    data->f2 = ch[1];
+    data->f3 = ch[2];
+    data->f4 = ch[3];
 
     /* =====================================================
      * F5-F8
@@ -453,13 +454,13 @@ esp_err_t as7341_read_all_channels(
         return ret;
     }
 
-    if (as7341_read_reg16(AS7341_REG_CH0_DATA_L, &data->f5) != ESP_OK) { ESP_LOGE(TAG, "Erro leitura f5"); return ESP_FAIL; }
-    if (as7341_read_reg16(AS7341_REG_CH1_DATA_L, &data->f6) != ESP_OK) { ESP_LOGE(TAG, "Erro leitura f6"); return ESP_FAIL; }
-    if (as7341_read_reg16(AS7341_REG_CH2_DATA_L, &data->f7) != ESP_OK) { ESP_LOGE(TAG, "Erro leitura f7"); return ESP_FAIL; }
-    if (as7341_read_reg16(AS7341_REG_CH3_DATA_L, &data->f8) != ESP_OK) { ESP_LOGE(TAG, "Erro leitura f8"); return ESP_FAIL; }
-
-    if (as7341_read_reg16(AS7341_REG_CH4_DATA_L, &data->clear) != ESP_OK) { ESP_LOGE(TAG, "Erro leitura clear"); return ESP_FAIL; }
-    if (as7341_read_reg16(AS7341_REG_CH5_DATA_L, &data->nir) != ESP_OK) { ESP_LOGE(TAG, "Erro leitura nir"); return ESP_FAIL; }
+    if (as7341_read_channels(ch) != ESP_OK) { ESP_LOGE(TAG, "Erro leitura F5-F8"); return ESP_FAIL; }
+    data->f5 = ch[0];
+    data->f6 = ch[1];
+    data->f7 = ch[2];
+    data->f8 = ch[3];
+    data->clear = ch[4];
+    data->nir = ch[5];
 
     /* STOP spectral */
     as7341_set_enable(

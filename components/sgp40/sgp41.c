@@ -154,6 +154,21 @@ esp_err_t sgp41_self_test(uint16_t *test_result)
     return ESP_OK;
 }
 
+/*
+ * Converte UR/T de compensacao para ticks do SGP41, limitando a faixa do
+ * sensor (0-100 %, -45 a 130 C). Converter float fora da faixa para uint16_t
+ * e comportamento indefinido em C.
+ */
+static void sgp41_comp_ticks(float rh, float t, uint16_t *rh_ticks, uint16_t *t_ticks)
+{
+    if (!(rh >= 0.0f)) rh = 0.0f;          /* tambem pega NaN */
+    if (rh > 100.0f) rh = 100.0f;
+    if (!(t >= -45.0f)) t = -45.0f;
+    if (t > 130.0f) t = 130.0f;
+    *rh_ticks = (uint16_t)(rh * 65535.0f / 100.0f + 0.5f);
+    *t_ticks = (uint16_t)((t + 45.0f) * 65535.0f / 175.0f + 0.5f);
+}
+
 esp_err_t sgp41_execute_conditioning(
     float humidity_percent,
     float temperature_celsius,
@@ -166,8 +181,8 @@ esp_err_t sgp41_execute_conditioning(
         return ESP_ERR_INVALID_STATE;
     }
 
-    uint16_t rh_val = (uint16_t)(humidity_percent * 65535.0f / 100.0f);
-    uint16_t t_val = (uint16_t)((temperature_celsius + 45.0f) * 65535.0f / 175.0f);
+    uint16_t rh_val, t_val;
+    sgp41_comp_ticks(humidity_percent, temperature_celsius, &rh_val, &t_val);
 
     uint8_t cmd[8];
     cmd[0] = 0x26;
@@ -208,8 +223,8 @@ esp_err_t sgp41_measure_raw(
         return ESP_ERR_INVALID_STATE;
     }
 
-    uint16_t rh_val = (uint16_t)(humidity_percent * 65535.0f / 100.0f);
-    uint16_t t_val = (uint16_t)((temperature_celsius + 45.0f) * 65535.0f / 175.0f);
+    uint16_t rh_val, t_val;
+    sgp41_comp_ticks(humidity_percent, temperature_celsius, &rh_val, &t_val);
 
     uint8_t cmd[8];
     cmd[0] = 0x26;

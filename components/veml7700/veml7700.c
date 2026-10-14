@@ -164,16 +164,25 @@ esp_err_t veml7700_init(i2c_master_bus_handle_t i2c_handle) {
         return ESP_FAIL;
     }
 
-    veml7700_set_power_state(VEML7700_POWER_ON);
+    /* Antes os erros eram ignorados e o init dizia "OK" sem o sensor. */
+    esp_err_t err = veml7700_set_power_state(VEML7700_POWER_ON);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "VEML7700 nao responde: %s", esp_err_to_name(err));
+        return err;
+    }
     vTaskDelay(pdMS_TO_TICKS(5));
 
-    veml7700_set_gain(VEML7700_GAIN_X1);
-    veml7700_set_integration_time(VEML7700_IT_50MS);
-    veml7700_set_interrupt_enable(VEML7700_INTERRUPT_DISABLE);
+    err = veml7700_set_gain(VEML7700_GAIN_X1);
+    if (err == ESP_OK) err = veml7700_set_integration_time(VEML7700_IT_50MS);
+    if (err == ESP_OK) err = veml7700_set_interrupt_enable(VEML7700_INTERRUPT_DISABLE);
 
     /* PSM4 atualiza a leitura apenas a cada ~4,1 s; o burst amostra a cada 500 ms. */
-    veml7700_set_power_save_mode(VEML7700_PSM_MODE1);
-    veml7700_enable_power_save(VEML7700_PSM_DISABLE);
+    if (err == ESP_OK) err = veml7700_set_power_save_mode(VEML7700_PSM_MODE1);
+    if (err == ESP_OK) err = veml7700_enable_power_save(VEML7700_PSM_DISABLE);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Falha configurando o VEML7700: %s", esp_err_to_name(err));
+        return err;
+    }
 
     ESP_LOGI(TAG, "VEML7700 pronto.");
     return ESP_OK;

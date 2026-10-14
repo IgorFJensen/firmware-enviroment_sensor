@@ -42,7 +42,7 @@ typedef enum {
     VEML7700_IT_400MS = 0x02,
     VEML7700_IT_800MS = 0x03,
     VEML7700_IT_50MS  = 0x08,
-    VEML7700_IT_25MS  = 0x09,
+    VEML7700_IT_25MS  = 0x0C,  // 1100b (datasheet); antes 0x09, codigo invalido
 } veml7700_it_t;
 
 // Habilita interrupção (bit 1)

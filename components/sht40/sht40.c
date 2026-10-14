@@ -10,6 +10,9 @@
 #include "freertos/task.h"
 
 static const char *TAG = "SHT40";
+/* Antes era -1 (espera infinita): com o barramento travado a task de sensores
+ * ficava presa segurando o portao do alerta de risco. */
+#define SHT40_I2C_TIMEOUT_MS 100
 i2c_master_dev_handle_t sht40_device_handle = NULL;
 
 // CRC-8 para SHT4x: polinômio 0x31 (x8 + x5 + x4 + 1), init 0xFF
@@ -41,12 +44,15 @@ esp_err_t sht40_init(i2c_master_bus_handle_t bus_handle)
     }
 
     ESP_LOGI(TAG, "SHT40 inicializado no endereco 0x%02X", SHT40_SENSOR_ADDR);
-    
-    // Teste de leitura de Serial Number para confirmar comunicação
+
+    // Leitura do Serial Number confirma a comunicação (antes a falha era ignorada)
     uint32_t serial;
-    if (sht40_read_serial(&serial) == ESP_OK) {
-        ESP_LOGI(TAG, "Serial Number: 0x%08X", (unsigned int)serial);
+    ret = sht40_read_serial(&serial);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "SHT40 nao responde: %s", esp_err_to_name(ret));
+        return ret;
     }
+    ESP_LOGI(TAG, "Serial Number: 0x%08X", (unsigned int)serial);
 
     return ESP_OK;
 }
@@ -61,14 +67,14 @@ esp_err_t sht40_read_data(sht40_reading_t *reading)
     uint8_t raw_data[6];
 
     // Envia comando de medição
-    esp_err_t ret = i2c_master_transmit(sht40_device_handle, &cmd, 1, -1);
+    esp_err_t ret = i2c_master_transmit(sht40_device_handle, &cmd, 1, SHT40_I2C_TIMEOUT_MS);
     if (ret != ESP_OK) return ret;
 
     // Tempo máximo para conversão High Precision é de 8.2ms
     vTaskDelay(pdMS_TO_TICKS(20));
 
     // Recebe 6 bytes (T_msb, T_lsb, T_crc, H_msb, H_lsb, H_crc)
-    ret = i2c_master_receive(sht40_device_handle, raw_data, 6, -1);
+    ret = i2c_master_receive(sht40_device_handle, raw_data, 6, SHT40_I2C_TIMEOUT_MS);
     if (ret != ESP_OK) return ret;
 
     // Validação de CRC
@@ -101,7 +107,7 @@ esp_err_t sht40_read_serial(uint32_t *serial)
     uint8_t cmd = SHT4X_CMD_READ_SERIAL;
     uint8_t raw[6];
     
-    esp_err_t ret = i2c_master_transmit(sht40_device_handle, &cmd, 1, -1);
+    esp_err_t ret = i2c_master_transmit(sht40_device_handle, &cmd, 1, SHT40_I2C_TIMEOUT_MS);
     if (ret != ESP_OK) return ret;
 
     /*
@@ -110,7 +116,7 @@ esp_err_t sht40_read_serial(uint32_t *serial)
      */
     esp_rom_delay_us(2000);
 
-    ret = i2c_master_receive(sht40_device_handle, raw, 6, -1);
+    ret = i2c_master_receive(sht40_device_handle, raw, 6, SHT40_I2C_TIMEOUT_MS);
     if (ret != ESP_OK) return ret;
 
     if (sht40_check_crc(&raw[0], 2) != raw[2] || sht40_check_crc(&raw[3], 2) != raw[5]) {
