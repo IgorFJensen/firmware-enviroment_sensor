@@ -103,3 +103,24 @@ Simulação no mesmo CSV:
 - O limiar 0,75 funciona. Baixar quase não acelera, porque quem limita a velocidade é a regra de 2 votos.
 - O atalho com p ≥ 0,90 é o melhor candidato para alarmes mais rápidos.
 - Falta um teste longo de uso normal, de 30–60 min, para confirmar os alarmes falsos.
+
+---
+
+## Teste 6: rodada de medições, ~16 min (14/10/2026, 00:16)
+
+- **Firmware:** igual ao teste 5 (V8‑M, 0,75 / 0,70, 2 de 4), antes das correções da revisão (commit 5ab8e452).
+- **Arquivos:** `ai_20261014_001609.csv` (956 inferências, 959 s); log em `logs/sessao_20261014_001609.txt`.
+- **Cenário:** rodada de medições do Igor, sem áudios de risco tocados de propósito. A luz do cômodo foi apagada por volta dos 4 min.
+
+**IA:** **0 alarmes em 16 min.** p ≥ 0,75 em só 2 janelas isoladas (máximo 0,867). A regra de 2 votos em 4 segurou as duas.
+
+**Sensores:**
+- 1 927 amostras, todas válidas, e só o reset do flash (USB).
+- **VOC:** 95–112 depois do aprendizado, e "pronto" aos 15 min, sem VOC_ELEVADO falso.
+- **Temperatura:** 28,4–28,7 °C, com o DPS368 ~0,4 °C abaixo do SHT40. UR de 68–69 %.
+- **Pressão:** caiu 0,35 hPa em 16 min (tempo/clima).
+- **Luz:** ~33 lx → 0,7 lx, com a flag `dark`.
+
+**Conclusões:**
+- Sem alarme falso de áudio e sem flag falsa de VOC. O sistema está estável.
+- TEMP_ALTA e UMIDADE_ALTA continuam, porque o cômodo está quente e úmido e a temperatura ainda não foi calibrada. Falta um termômetro de referência para separar ambiente de autoaquecimento.
