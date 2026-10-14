@@ -7,6 +7,37 @@
 
 ---
 
+## 0. Atualização de 14/10/2026 (leia primeiro)
+
+As seções 1 a 9 abaixo são o retrato de 13/10, 21h. Desde então:
+
+- **IA V8‑M na placa** (substitui a V7):
+  - grito e choro reais no treino;
+  - inferência a cada 1 s em ~285 ms (log-mel em ponto fixo);
+  - limiar 0,75 / 0,70 com 2 votos em 4.
+  - Testes 3 e 4 em `docs/testes-ia/registro.md`. No teste de 14/10, 5 alarmes para 5 áudios de choro/grito e nenhum na conversa.
+- **Fases A–D de robustez e bateria:** `docs/plano-melhorias.md`. Decisões do Igor:
+  - o GPIO19 nunca desliga;
+  - o NOx foi descartado (SGP41 só VOC, em baixo consumo);
+  - escuta em ciclos aprovada;
+  - Thread como Sleepy End Device.
+- **Material de estudo atualizado:**
+  - `docs/explicacaoIA.md`: a IA como está hoje;
+  - `docs/explicacaoSensores.md`: leitura dos sensores, flags, alertas, MQTT e energia.
+- **Ferramenta:** `python3 tools/monitor.py --port /dev/ttyACM0` (terminal + log em `logs/` + gráficos da IA e dos sensores).
+- **Itens da seção 7 que mudaram:**
+  - item 1: a V7 foi para a placa e já foi substituída pela V8;
+  - item 6: inferência ~285 ms, resolvido;
+  - item 8: bateria e medidor de corrente chegam em 15/10.
+- **Ainda em aberto:**
+  - escuta em ciclos não ativa no ambiente do quarto (critério de áudio a ajustar);
+  - Thread desligado (brownout);
+  - temperatura sem calibração;
+  - consumo não medido;
+  - V8‑S não treinada.
+
+---
+
 ## 1. Objetivo
 
 - **TCC** de Igor Jensen (UFES / LAEEC). Produto: **EnvSens**, um dispositivo de monitoramento de ambiente residencial.
