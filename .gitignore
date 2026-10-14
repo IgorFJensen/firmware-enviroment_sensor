@@ -28,3 +28,6 @@ __pycache__/
 
 # --- gravacoes de audio (tools/record.py): grandes e privadas ---
 recordings/
+
+# --- logs do tools/monitor.py ---
+logs/
