@@ -106,10 +106,10 @@ Simulação no mesmo CSV:
 
 ---
 
-## Teste 6: rodada de medições, ~16 min (14/10/2026, 00:16)
+## Teste 6: rodada de medições, ~18 min (14/10/2026, 00:16)
 
 - **Firmware:** igual ao teste 5 (V8‑M, 0,75 / 0,70, 2 de 4), antes das correções da revisão (commit 5ab8e452).
-- **Arquivos:** `ai_20261014_001609.csv` (956 inferências, 959 s); log em `logs/sessao_20261014_001609.txt`.
+- **Arquivos:** `ai_20261014_001609.csv` (até 959 s; a sessão completa tem 1 062 inferências, ~18 min); log e gráficos em `logs/sessao_20261014_001609*`.
 - **Cenário:** rodada de medições do Igor, sem áudios de risco tocados de propósito. A luz do cômodo foi apagada por volta dos 4 min.
 
 **IA:** **0 alarmes em 16 min.** p ≥ 0,75 em só 2 janelas isoladas (máximo 0,867). A regra de 2 votos em 4 segurou as duas.
