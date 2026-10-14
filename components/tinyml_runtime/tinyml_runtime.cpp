@@ -38,7 +38,12 @@ constexpr uint8_t kHistorySize = TINYML_HISTORY_SIZE;
 constexpr uint8_t kRiskOnVotes = TINYML_RISK_ON_VOTES;
 constexpr uint8_t kRiskKeepVotes = TINYML_RISK_KEEP_VOTES;
 
-const char *TAG = "TINYML_V61";
+const char *TAG = "TINYML";
+#if TINYML_FEATURE_MEAN_NORM
+constexpr const char *kModelName = "V7";
+#else
+constexpr const char *kModelName = "V6.1";
+#endif
 
 alignas(16) uint8_t s_tensor_arena[kTensorArenaBytes];
 float s_hann[kFrameLength];
@@ -374,7 +379,8 @@ extern "C" esp_err_t tinyml_runtime_init(void)
 
 ESP_LOGI(
     TAG,
-    "V6.1 pronto: modelo=%u bytes, arena usada=%u/%u, entrada=(%.9f,%d), saida=(%.9f,%d)",
+    "%s pronto: modelo=%u bytes, arena usada=%u/%u, entrada=(%.9f,%d), saida=(%.9f,%d)",
+    kModelName,
     g_model_len,
     static_cast<unsigned>(s_interpreter->arena_used_bytes()),
     static_cast<unsigned>(kTensorArenaBytes),

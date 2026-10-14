@@ -1,0 +1,95 @@
+{
+  "versao": "V7",
+  "criado": "2026-10-13 21:27",
+  "entrada": "log-mel 49x32 (480/320/512, 80-7600 Hz, ln(x+1e-6)) menos a media global da janela",
+  "firmware": "TINYML_FEATURE_MEAN_NORM=1",
+  "limiar_on": 0.84,
+  "limiar_off": 0.79,
+  "votos": "2 de 3",
+  "tamanho_int8": 15224,
+  "parametros": 4297,
+  "resultados_teste": [
+    {
+      "modelo": "V7 int8",
+      "cremad_auc": 0.7814438104688662,
+      "cremad_bal_acc": 0.6618173441542332,
+      "cremad_recall_risco": 0.35960591133004927,
+      "cremad_especificidade": 0.9640287769784173,
+      "fluxos": {
+        "esc50": {
+          "minutos": 32.7,
+          "alarmes": 6,
+          "alarmes_por_hora": 11.0,
+          "janelas_acima_limiar_%": 2.5,
+          "p_media": 0.178,
+          "p95": 0.73
+        },
+        "aparelho": {
+          "minutos": 2.1,
+          "alarmes": 0,
+          "alarmes_por_hora": 0.0,
+          "janelas_acima_limiar_%": 0.0,
+          "p_media": 0.127,
+          "p95": 0.723
+        },
+        "aparelho/risco": {
+          "minutos": 0.1,
+          "alarmes": 1,
+          "alarmes_por_hora": 599.7,
+          "janelas_acima_limiar_%": 50.0,
+          "p_media": 0.8,
+          "p95": 0.96
+        }
+      }
+    },
+    {
+      "modelo": "V7 int8 (CREMA-D a -50 dBFS)",
+      "cremad_auc": 0.7782932274869759,
+      "cremad_bal_acc": 0.6588616791296027,
+      "cremad_recall_risco": 0.3536945812807882,
+      "cremad_especificidade": 0.9640287769784173,
+      "fluxos": {}
+    },
+    {
+      "modelo": "V6.1 int8 (0,55/0,50)",
+      "cremad_auc": 0.8227529503490804,
+      "cremad_bal_acc": 0.7348389268880462,
+      "cremad_recall_risco": 0.5596059113300492,
+      "cremad_especificidade": 0.9100719424460432,
+      "fluxos": {
+        "esc50": {
+          "minutos": 32.7,
+          "alarmes": 202,
+          "alarmes_por_hora": 371.0,
+          "janelas_acima_limiar_%": 52.5,
+          "p_media": 0.625,
+          "p95": 0.996
+        },
+        "aparelho": {
+          "minutos": 2.1,
+          "alarmes": 0,
+          "alarmes_por_hora": 0.0,
+          "janelas_acima_limiar_%": 0.0,
+          "p_media": 0.377,
+          "p95": 0.445
+        },
+        "aparelho/risco": {
+          "minutos": 0.1,
+          "alarmes": 0,
+          "alarmes_por_hora": 0.0,
+          "janelas_acima_limiar_%": 25.0,
+          "p_media": 0.423,
+          "p95": 0.531
+        }
+      }
+    },
+    {
+      "modelo": "V6.1 int8 (CREMA-D a -50 dBFS)",
+      "cremad_auc": 0.6568635928695468,
+      "cremad_bal_acc": 0.5029556650246305,
+      "cremad_recall_risco": 0.005911330049261084,
+      "cremad_especificidade": 1.0,
+      "fluxos": {}
+    }
+  ]
+}

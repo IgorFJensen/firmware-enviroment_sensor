@@ -12,11 +12,15 @@
  * multidao, podcast) a fala normal chegou a 0,40-0,50 e gerou falsos alarmes;
  * tapas chegaram a 0,78. Valores provisorios ate o retreino (V7).
  */
+/* V7: entrada = log-mel menos a media global da janela (modelo V7 exige 1; V6.1 exige 0). */
+#ifndef TINYML_FEATURE_MEAN_NORM
+#define TINYML_FEATURE_MEAN_NORM   1
+#endif
 #ifndef TINYML_RISK_ON_THRESHOLD
-#define TINYML_RISK_ON_THRESHOLD   0.55f   /* janela vota "risco" se p >= este valor */
+#define TINYML_RISK_ON_THRESHOLD   0.84f   /* janela vota "risco" se p >= este valor */
 #endif
 #ifndef TINYML_RISK_OFF_THRESHOLD
-#define TINYML_RISK_OFF_THRESHOLD  0.50f   /* com risco ativo, mantem se p >= este   */
+#define TINYML_RISK_OFF_THRESHOLD  0.79f   /* com risco ativo, mantem se p >= este   */
 #endif
 #ifndef TINYML_HISTORY_SIZE
 #define TINYML_HISTORY_SIZE        3       /* janelas consideradas                   */
