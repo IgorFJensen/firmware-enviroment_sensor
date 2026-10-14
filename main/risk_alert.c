@@ -30,13 +30,35 @@ static const char *TAG = "RISK_ALERT";
 #define NOTIFY_RISK_START             (1UL << 0)
 #define NOTIFY_RISK_END               (1UL << 1)
 
-#define ALERT_PAYLOAD_MAX_LEN         256
+#define ALERT_PAYLOAD_MAX_LEN         320
 #define ALERT_PUBLISH_TIMEOUT_MS      5000
-#define ALERT_MAX_ATTEMPTS            3
-#define ALERT_RETRY_DELAY_MS          1000
+#define ALERT_RETRY_DELAY_MS          2000
+#define ALERT_IDLE_RETRY_MS           30000
+#define ALERT_QUEUE_LEN               8
 #define ALERT_AUDIO_PAUSE_TIMEOUT_MS  1500
 #define ALERT_PRE_TX_QUIET_MS         20
 #define ALERT_POST_TX_GUARD_MS        100
+
+/*
+ * Fila de alertas pendentes. Antes o alerta desistia apos 3 tentativas de 1 s
+ * com o MQTT desconectado (uma reconexao Thread leva mais que isso) e o "fim do
+ * risco" podia se perder, deixando "inicio" retido no broker. Agora cada evento
+ * fica na fila, em ordem, ate o broker confirmar. Se a fila encher, o mais
+ * antigo e descartado.
+ */
+typedef struct {
+    bool risk_active;
+    uint32_t seq;
+    int64_t detected_us;
+    float probability;
+    float history_average;
+    uint8_t votes;
+    uint8_t history;
+} alert_event_t;
+
+static alert_event_t s_pending[ALERT_QUEUE_LEN];
+static unsigned s_pending_head = 0;   /* indice do mais antigo */
+static unsigned s_pending_count = 0;
 
 static TaskHandle_t s_alert_task = NULL;
 static SemaphoreHandle_t s_sensor_gate = NULL;
@@ -69,13 +91,36 @@ static void on_risk_change(bool risk_active, void *ctx)
     }
 }
 
-static int build_payload(char *buffer, size_t size, bool risk_active)
+/* Guarda o evento com o estado da IA no momento da deteccao. */
+static void enqueue_event(bool risk_active)
 {
     audio_ml_risk_status_t audio = {0};
     const bool valid = (audio_ml_get_risk_status(&audio) == ESP_OK);
 
-    ++s_alert_sequence;
+    if (s_pending_count == ALERT_QUEUE_LEN) {
+        /* Com o radio desligado (sem MQTT) a fila enche sempre: nao polui o log. */
+        if (mqtt_is_started()) {
+            ESP_LOGW(TAG, "Fila de alertas cheia: descartando o alerta seq=%" PRIu32,
+                     s_pending[s_pending_head].seq);
+        }
+        s_pending_head = (s_pending_head + 1U) % ALERT_QUEUE_LEN;
+        --s_pending_count;
+    }
 
+    alert_event_t *ev = &s_pending[(s_pending_head + s_pending_count) % ALERT_QUEUE_LEN];
+    ev->risk_active = risk_active;
+    ev->seq = ++s_alert_sequence;
+    ev->detected_us = esp_timer_get_time();
+    ev->probability = valid ? audio.probability : 0.0f;
+    ev->history_average = valid ? audio.history_average : 0.0f;
+    ev->votes = valid ? audio.positive_votes : 0U;
+    ev->history = valid ? audio.history_count : 0U;
+    ++s_pending_count;
+}
+
+static int build_payload(char *buffer, size_t size, const alert_event_t *ev)
+{
+    const int64_t now_us = esp_timer_get_time();
     return snprintf(
         buffer,
         size,
@@ -84,101 +129,123 @@ static int build_payload(char *buffer, size_t size, bool risk_active)
         "\"event\":\"%s\","
         "\"alert_seq\":%" PRIu32 ","
         "\"uptime_ms\":%" PRIu64 ","
+        "\"detected_uptime_ms\":%" PRIu64 ","
+        "\"delay_ms\":%" PRIu64 ","
         "\"audio_risk\":%s,"
         "\"audio_probability\":%.3f,"
         "\"audio_average\":%.3f,"
         "\"audio_votes\":%u,"
         "\"audio_history\":%u"
         "}",
-        risk_active ? "audio_risk_start" : "audio_risk_end",
-        s_alert_sequence,
-        (uint64_t)(esp_timer_get_time() / 1000LL),
-        risk_active ? "true" : "false",
-        valid ? audio.probability : 0.0f,
-        valid ? audio.history_average : 0.0f,
-        valid ? audio.positive_votes : 0U,
-        valid ? audio.history_count : 0U);
+        ev->risk_active ? "audio_risk_start" : "audio_risk_end",
+        ev->seq,
+        (uint64_t)(now_us / 1000LL),
+        (uint64_t)(ev->detected_us / 1000LL),
+        (uint64_t)((now_us - ev->detected_us) / 1000LL),
+        ev->risk_active ? "true" : "false",
+        ev->probability,
+        ev->history_average,
+        ev->votes,
+        ev->history);
 }
 
-static void send_alert(bool risk_active)
+/* Uma tentativa de envio do alerta mais antigo da fila. */
+static esp_err_t try_send(const alert_event_t *ev)
 {
     char payload[ALERT_PAYLOAD_MAX_LEN];
-    const int len = build_payload(payload, sizeof(payload), risk_active);
+    const int len = build_payload(payload, sizeof(payload), ev);
 
     if (len < 0 || (size_t)len >= sizeof(payload)) {
-        ESP_LOGE(TAG, "Payload do alerta excedeu %u bytes",
+        ESP_LOGE(TAG, "Payload do alerta excedeu %u bytes; descartado",
                  (unsigned)sizeof(payload));
-        return;
+        return ESP_ERR_INVALID_SIZE;
     }
 
-    const int64_t detected_us = esp_timer_get_time();
-
-    for (int attempt = 1; attempt <= ALERT_MAX_ATTEMPTS; ++attempt) {
-        if (!mqtt_is_connected()) {
-            ESP_LOGW(TAG, "Alerta %d/%d: MQTT desconectado, nova tentativa em %d ms",
-                     attempt, ALERT_MAX_ATTEMPTS, ALERT_RETRY_DELAY_MS);
-            vTaskDelay(pdMS_TO_TICKS(ALERT_RETRY_DELAY_MS));
-            continue;
-        }
-
-        /* 1. Interrompe os sensores (espera no maximo a leitura atual). */
-        risk_alert_sensor_gate_enter();
-
-        /* 2. Pausa o audio, como no envio das medias. */
-        const bool audio_paused =
-            (audio_ml_pause(ALERT_AUDIO_PAUSE_TIMEOUT_MS) == ESP_OK);
-        if (!audio_paused) {
-            ESP_LOGW(TAG, "Audio nao pausou; enviando alerta mesmo assim");
-        }
-
-        vTaskDelay(pdMS_TO_TICKS(ALERT_PRE_TX_QUIET_MS));
-
-        /* 3. Envia o alerta. */
-        int msg_id = -1;
-        const esp_err_t err = mqtt_publish_alert(
-            payload, (size_t)len, ALERT_PUBLISH_TIMEOUT_MS, &msg_id);
-
-        vTaskDelay(pdMS_TO_TICKS(ALERT_POST_TX_GUARD_MS));
-
-        /* 4. Libera audio e sensores. */
-        if (audio_paused) {
-            audio_ml_resume();
-        }
-        risk_alert_sensor_gate_exit();
-
-        if (err == ESP_OK) {
-            ESP_LOGW(TAG, "ALERTA %s enviado e confirmado em %" PRId64 " ms (msg_id=%d)",
-                     risk_active ? "RISCO" : "FIM DO RISCO",
-                     (esp_timer_get_time() - detected_us) / 1000LL,
-                     msg_id);
-            return;
-        }
-
-        ESP_LOGW(TAG, "Alerta %d/%d falhou: %s",
-                 attempt, ALERT_MAX_ATTEMPTS, esp_err_to_name(err));
-        vTaskDelay(pdMS_TO_TICKS(ALERT_RETRY_DELAY_MS));
+    if (!mqtt_is_connected()) {
+        return ESP_ERR_INVALID_STATE;
     }
 
-    ESP_LOGE(TAG, "Alerta %s NAO foi enviado apos %d tentativas",
-             risk_active ? "RISCO" : "FIM DO RISCO", ALERT_MAX_ATTEMPTS);
+    /* 1. Interrompe os sensores (espera no maximo a leitura atual). */
+    risk_alert_sensor_gate_enter();
+
+    /* 2. Pausa o audio, como no envio das medias. */
+    const bool audio_paused =
+        (audio_ml_pause(ALERT_AUDIO_PAUSE_TIMEOUT_MS) == ESP_OK);
+    if (!audio_paused) {
+        ESP_LOGW(TAG, "Audio nao pausou; enviando alerta mesmo assim");
+    }
+
+    vTaskDelay(pdMS_TO_TICKS(ALERT_PRE_TX_QUIET_MS));
+
+    /* 3. Envia o alerta. */
+    int msg_id = -1;
+    const esp_err_t err = mqtt_publish_alert(
+        payload, (size_t)len, ALERT_PUBLISH_TIMEOUT_MS, &msg_id);
+
+    vTaskDelay(pdMS_TO_TICKS(ALERT_POST_TX_GUARD_MS));
+
+    /* 4. Libera audio e sensores. */
+    if (audio_paused) {
+        audio_ml_resume();
+    }
+    risk_alert_sensor_gate_exit();
+
+    if (err == ESP_OK) {
+        ESP_LOGW(TAG, "ALERTA %s enviado e confirmado em %" PRId64 " ms (seq=%" PRIu32 ", msg_id=%d)",
+                 ev->risk_active ? "RISCO" : "FIM DO RISCO",
+                 (esp_timer_get_time() - ev->detected_us) / 1000LL,
+                 ev->seq, msg_id);
+    } else {
+        ESP_LOGW(TAG, "Alerta seq=%" PRIu32 " falhou: %s; nova tentativa em %d ms",
+                 ev->seq, esp_err_to_name(err), ALERT_RETRY_DELAY_MS);
+    }
+    return err;
+}
+
+static void take_notifications(uint32_t events)
+{
+    /* Se inicio e fim chegarem juntos, enfileira na ordem em que ocorreram. */
+    if ((events & NOTIFY_RISK_START) != 0U) {
+        ESP_LOGW(TAG, "IA detectou RISCO: alerta na fila de envio");
+        enqueue_event(true);
+    }
+    if ((events & NOTIFY_RISK_END) != 0U) {
+        enqueue_event(false);
+    }
 }
 
 static void risk_alert_task(void *arg)
 {
     (void)arg;
+    bool warned_offline = false;
 
     while (1) {
         uint32_t events = 0;
-        xTaskNotifyWait(0, UINT32_MAX, &events, portMAX_DELAY);
-
-        /* Se inicio e fim chegarem juntos, envia na ordem em que ocorreram. */
-        if ((events & NOTIFY_RISK_START) != 0U) {
-            ESP_LOGW(TAG, "IA detectou RISCO: interrompendo sensores para enviar alerta");
-            send_alert(true);
+        /*
+         * Sem pendencias: dorme ate a IA notificar. Com pendencias: tenta de novo
+         * a cada 2 s (ou 30 s enquanto o MQTT nem foi iniciado, radio desligado).
+         */
+        const TickType_t wait = (s_pending_count == 0U) ? portMAX_DELAY
+                              : mqtt_is_started()       ? pdMS_TO_TICKS(ALERT_RETRY_DELAY_MS)
+                                                        : pdMS_TO_TICKS(ALERT_IDLE_RETRY_MS);
+        if (xTaskNotifyWait(0, UINT32_MAX, &events, wait) == pdTRUE) {
+            take_notifications(events);
         }
 
-        if ((events & NOTIFY_RISK_END) != 0U) {
-            send_alert(false);
+        while (s_pending_count > 0U) {
+            const esp_err_t err = try_send(&s_pending[s_pending_head]);
+            if (err == ESP_OK || err == ESP_ERR_INVALID_SIZE) {
+                s_pending_head = (s_pending_head + 1U) % ALERT_QUEUE_LEN;
+                --s_pending_count;
+                warned_offline = false;
+                continue;
+            }
+            if (err == ESP_ERR_INVALID_STATE && !warned_offline && mqtt_is_started()) {
+                ESP_LOGW(TAG, "MQTT desconectado: %u alerta(s) aguardando conexao",
+                         s_pending_count);
+                warned_offline = true;
+            }
+            break;   /* falhou: espera e tenta de novo, mantendo a ordem */
         }
     }
 }

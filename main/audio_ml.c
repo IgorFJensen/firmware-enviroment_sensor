@@ -14,6 +14,7 @@
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_task_wdt.h"
 #include "esp_timer.h"
 
 #include "mic_ics43434.h"
@@ -340,7 +341,11 @@ static void audio_infer_task(void *arg)
         "Inferencia configurada: 1 a cada %d janela(s)",
         AUDIO_ML_INFERENCE_DIVIDER);
 
+    /* Watchdog: se a inferencia travar (> CONFIG_ESP_TASK_WDT_TIMEOUT_S), reinicia. */
+    esp_task_wdt_add(NULL);
+
     while (1) {
+        esp_task_wdt_reset();
         if (s_pause_requested) {
             s_infer_paused = true;
 
@@ -349,6 +354,7 @@ static void audio_infer_task(void *arg)
              * Assim a inferencia recomeca somente com audio posterior ao MQTT.
              */
             while (s_pause_requested) {
+                esp_task_wdt_reset();
                 if (uxQueueSpacesAvailable(s_free_buffers) > 0U &&
                     xQueueReceive(
                         s_ready_buffers,
@@ -612,13 +618,18 @@ static void audio_capture_task(void *arg)
         AUDIO_ML_BUFFER_COUNT,
         AUDIO_ML_WINDOW_SAMPLES);
 
+    /* Watchdog: a captura volta aqui a cada bloco de 32 ms (ou 1 s se o I2S falhar). */
+    esp_task_wdt_add(NULL);
+
     while (1) {
+        esp_task_wdt_reset();
         if (s_pause_requested) {
             /* Descarta a janela parcial para nao misturar antes/depois do MQTT. */
             window_fill = 0;
             s_capture_paused = true;
 
             while (s_pause_requested) {
+                esp_task_wdt_reset();
                 vTaskDelay(pdMS_TO_TICKS(10));
             }
 

@@ -20,7 +20,6 @@
 // Inclusão módulos
 #include "system_init.h"
 #include "sensor_task.h"
-#include "sleep_manager.h"
 #include "mqtt_handler.h"
 #include "audio_ml.h"
 #include "risk_alert.h"
@@ -104,14 +103,26 @@ void app_main(void)
         ESP_LOGE(TAG, "Erro fatal: Não foi possível criar barramento I2C");
         return;
     }
-    //GPIO 19 para ligar os sensores, GPIO 15 para ligar o led
-    gpio_reset_pin(19);
-    gpio_reset_pin(15);
-    gpio_set_direction(19, GPIO_MODE_OUTPUT);
-    gpio_set_direction(15, GPIO_MODE_OUTPUT);
-    // Ao acordar (reset), ligamos GPIO19 antes de inicializar sensores
-    gpio_set_level(19,1);
-    gpio_set_level(15,0);
+    /*
+     * GPIO19 liga a placa de sensores (TPS22918) e NUNCA e desligado pelo
+     * firmware. O nivel e definido ANTES de virar saida, para o pino nao
+     * passar por 0 (antes: reset -> saida em 0 -> 1, um pulso desligando
+     * os sensores). GPIO15 = LED de risco, comeca apagado.
+     */
+    gpio_set_level(GPIO_NUM_19, 1);
+    const gpio_config_t pwr_cfg = {
+        .pin_bit_mask = 1ULL << GPIO_NUM_19,
+        .mode = GPIO_MODE_OUTPUT,
+        .pull_up_en = GPIO_PULLUP_ENABLE,
+        .pull_down_en = GPIO_PULLDOWN_DISABLE,
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&pwr_cfg);
+    gpio_set_level(GPIO_NUM_19, 1);
+    gpio_sleep_sel_dis(GPIO_NUM_19);
+    gpio_reset_pin(GPIO_NUM_15);
+    gpio_set_level(GPIO_NUM_15, 0);
+    gpio_set_direction(GPIO_NUM_15, GPIO_MODE_OUTPUT);
 
     // Inicialização dos Sensores
     ESP_LOGI(TAG, "Inicializando Sensores...");

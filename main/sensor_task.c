@@ -38,8 +38,8 @@
 #include "risk_alert.h"
 #include "stats_utils.h"
 #include "env_limits.h"
-#include "esp_sleep.h"
 #include "esp_timer.h"
+#include "esp_task_wdt.h"
 
 static const char *TAG = "SENSOR_TASK";
 
@@ -60,6 +60,9 @@ static const char *TAG = "SENSOR_TASK";
 /* Gas Index: periodo nominal 1 s. Com amostragem a cada 500 ms, um limiar
  * de exatamente 1.000 s fazia o update cair as vezes para 1.5 s (jitter). */
 #define SGP_UPDATE_MIN_US          950000LL
+/* VOC/NOx so valem se o SGP41 deu leitura boa ha pouco; senao vao como null
+ * (antes, com o sensor em falha, saiam os valores iniciais 100/1 como dado). */
+#define SGP_STALE_US               5000000LL
 
 /* AS7341: ATIME=29, ASTEP=999 -> fundo de escala (29+1)*(999+1) = 30000 */
 #define AS7341_FULL_SCALE          30000.0f
@@ -164,7 +167,6 @@ static uint32_t s_mqtt_cycle_number = 0;
 // --- FORWARD DECLARATIONS ---
 
 static void initialize_hardware(i2c_master_bus_handle_t bus_handle);
-static void execute_hardware_reinit(i2c_master_bus_handle_t bus_handle) __attribute__((unused));
 static float read_microphone_db(void);
 static void execute_short_burst(int burst_index, int total_repeats, burst_hist_t *out_burst_mean);
 static void push_burst_to_history(const burst_hist_t *new_burst);
@@ -172,7 +174,6 @@ static void evaluate_flags(const burst_hist_t *mean, env_flags_t *f);
 static void print_burst_report(const burst_hist_t *mean, const env_flags_t *f, int burst_index, int total_bursts);
 static void publish_burst_mean(const burst_hist_t *mean, const env_flags_t *f, int burst_index, int total_bursts);
 static void process_long_cycle(const float *sums);
-static void execute_light_sleep(void) __attribute__((unused));
 
 // --- HELPERS ---
 
@@ -242,6 +243,13 @@ static void sensor_loop_task(void *pvParameters)
 
     initialize_hardware(bus_handle);
 
+    /*
+     * Watchdog (CONFIG_ESP_TASK_WDT_TIMEOUT_S = 30 s, com panico -> reinicio).
+     * O pior caso normal sem reset e um envio MQTT (~12 s) ou a espera pelo
+     * portao enquanto um alerta e enviado (~12 s); um I2C travado passa disso.
+     */
+    esp_task_wdt_add(NULL);
+
     while (1) {
         /* temp, humid, press, lux, mic, voc, nox, f1..f8, clear, nir */
         float sums[17] = {0};
@@ -264,7 +272,9 @@ static void sensor_loop_task(void *pvParameters)
              * sensores fica bloqueada aqui ate o QoS 1 ser confirmado, de
              * forma que nenhuma nova transacao I2C comece durante o envio.
              */
+            esp_task_wdt_reset();
             publish_burst_mean(&m, &flags, base_i + 1, BASE_REPEAT);
+            esp_task_wdt_reset();
 
             // 3. Acumula para o ciclo longo (ignorando bursts sem dado)
             const float v[17] = {m.temp, m.humid, m.press, m.lux, m.mic_db, m.voc, m.nox,
@@ -272,10 +282,6 @@ static void sensor_loop_task(void *pvParameters)
             for (int i = 0; i < 17; ++i) {
                 if (is_valid(v[i])) { sums[i] += v[i]; counts[i]++; }
             }
-
-            // 4. Light sleep (desativado)
-            // execute_light_sleep();
-            // execute_hardware_reinit(bus_handle);
         }
 
         for (int i = 0; i < 17; ++i) {
@@ -288,8 +294,11 @@ static void sensor_loop_task(void *pvParameters)
 // --- MODULAR SUBSYSTEM IMPLEMENTATIONS ---
 static void initialize_hardware(i2c_master_bus_handle_t bus_handle)
 {
-    gpio_reset_pin(SENSOR_PWR_PIN);
-    gpio_set_direction(SENSOR_PWR_PIN, GPIO_MODE_OUTPUT);
+    /*
+     * GPIO19 (TPS22918) ja foi ligado em app_main e NUNCA e desligado: a placa
+     * de sensores (e o microfone) fica sempre alimentada. Aqui so se garante o
+     * nivel alto; antes havia um gpio_reset_pin que soltava o pino por instantes.
+     */
     gpio_set_level(SENSOR_PWR_PIN, 1);
 
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
@@ -373,25 +382,6 @@ static void initialize_hardware(i2c_master_bus_handle_t bus_handle)
     vTaskDelay(pdMS_TO_TICKS(100));
 }
 
-static void execute_hardware_reinit(i2c_master_bus_handle_t bus_handle)
-{
-    if (dps310_init(bus_handle) != ESP_OK) ESP_LOGE(TAG, "Falha DPS310 (reinit)");
-
-    if (sgp41_init(bus_handle) != ESP_OK) {
-        ESP_LOGE(TAG, "Falha SGP41 (reinit)");
-        s_sgp41_ready = false;
-    } else {
-        s_sgp41_ready = true;
-    }
-
-    if (veml7700_init(bus_handle) != ESP_OK) ESP_LOGE(TAG, "Falha VEML7700 (reinit)");
-    if (as7341_init(bus_handle) != ESP_OK) ESP_LOGE(TAG, "Falha AS7341 (reinit)");
-    if (sht40_init(bus_handle) != ESP_OK) ESP_LOGE(TAG, "Falha SHT40 (reinit)");
-
-    s_last_sgp_update_us = 0;
-    vTaskDelay(pdMS_TO_TICKS(50));
-}
-
 static float read_microphone_db(void)
 {
     // O I2S e consumido exclusivamente pela task de captura do pipeline TinyML.
@@ -427,6 +417,7 @@ static void execute_short_burst(int burst_index, int total_repeats, burst_hist_t
     TickType_t next_sample_tick = xTaskGetTickCount();
 
     for (int s = 0; s < BURST_SAMPLES; ++s) {
+        esp_task_wdt_reset();
         float t_dps = 0.0f, press = 0.0f;
         uint16_t als_raw = 0;
         sht40_reading_t sht = {0};
@@ -491,8 +482,10 @@ static void execute_short_burst(int burst_index, int total_repeats, burst_hist_t
         b_lux[s]      = (veml_ret == ESP_OK) ? veml7700_raw_to_lux(als_raw) : INVALID_F;
         if (veml_ret == ESP_OK && als_raw >= 65535) veml_sat = true;
         b_mic[s]      = current_db;
-        b_voc[s]      = (float)s_last_voc_index;
-        b_nox[s]      = (float)s_last_nox_index;
+        const bool sgp_fresh = (s_last_sgp_update_us != 0) &&
+                               (esp_timer_get_time() - s_last_sgp_update_us) < SGP_STALE_US;
+        b_voc[s]      = sgp_fresh ? (float)s_last_voc_index : INVALID_F;
+        b_nox[s]      = sgp_fresh ? (float)s_last_nox_index : INVALID_F;
 
         const uint16_t spv[10] = {sp.f1, sp.f2, sp.f3, sp.f4, sp.f5, sp.f6, sp.f7, sp.f8, sp.clear, sp.nir};
         for (int c = 0; c < 10; ++c) {
@@ -530,8 +523,8 @@ static void execute_short_burst(int burst_index, int total_repeats, burst_hist_t
     out->press     = mean_or_invalid(b_press, BURST_SAMPLES);
     out->lux       = mean_or_invalid(b_lux, BURST_SAMPLES);
     out->mic_db    = stats_mean_f(b_mic, BURST_SAMPLES, INVALID_F);
-    out->voc       = stats_mean_f(b_voc, BURST_SAMPLES, INVALID_F);
-    out->nox       = stats_mean_f(b_nox, BURST_SAMPLES, INVALID_F);
+    out->voc       = mean_or_invalid(b_voc, BURST_SAMPLES);
+    out->nox       = mean_or_invalid(b_nox, BURST_SAMPLES);
     out->f1    = mean_or_invalid(b_f[0], BURST_SAMPLES);
     out->f2    = mean_or_invalid(b_f[1], BURST_SAMPLES);
     out->f3    = mean_or_invalid(b_f[2], BURST_SAMPLES);
@@ -650,8 +643,8 @@ static void print_burst_report(const burst_hist_t *m, const env_flags_t *f, int 
         printf("  NOx Index    %6.0f      (1 = linha de base)          alerta >= %.0f  %s\n",
                m->nox, FLAG_NOX_ELEVATED_INDEX, tag_ok(f->nox_elevated, true, "ELEVADO"));
     } else {
-        printf("  VOC/NOx      %6.0f / %.0f " C_YEL "(aquecendo/aprendendo, flags desativadas)" C_RST "\n",
-               m->voc, m->nox);
+        printf("  VOC/NOx      %s / %s " C_YEL "(aquecendo/aprendendo, flags desativadas)" C_RST "\n",
+               fmt_val(v1, sizeof v1, m->voc, "%6.0f"), fmt_val(v2, sizeof v2, m->nox, "%.0f"));
     }
 
     printf("  Espectro     F1 %.0f  F2 %.0f  F3 %.0f  F4 %.0f  F5 %.0f  F6 %.0f  F7 %.0f  F8 %.0f\n"
@@ -680,13 +673,16 @@ static void print_burst_report(const burst_hist_t *m, const env_flags_t *f, int 
         const int idx = (burst_buffer_head - burst_buffer_count + i + BURST_CIRCULAR_SIZE) % BURST_CIRCULAR_SIZE;
         const burst_hist_t *h = &burst_buffer[idx];
         char a[12], b[12], c[12], d[12];
-        printf("  %s%d%s        %6s  %6s  %7s  %6s  %5.1f  %4.0f %4.0f\n",
+        char e[12], g[12];
+        printf("  %s%d%s        %6s  %6s  %7s  %6s  %5.1f  %4s %4s\n",
                (i == burst_buffer_count - 1) ? C_BLD : "", i + 1, (i == burst_buffer_count - 1) ? " <" C_RST : "  ",
                fmt_val(a, sizeof a, h->temp, "%6.2f"),
                fmt_val(b, sizeof b, h->humid, "%6.1f"),
                fmt_val(c, sizeof c, is_valid(h->press) ? h->press / 100.0f : INVALID_F, "%7.1f"),
                fmt_val(d, sizeof d, h->lux, "%6.0f"),
-               h->mic_db, h->voc, h->nox);
+               h->mic_db,
+               fmt_val(e, sizeof e, h->voc, "%4.0f"),
+               fmt_val(g, sizeof g, h->nox, "%4.0f"));
     }
 
     /* Status geral - exatamente as mesmas flags enviadas no MQTT */
@@ -722,7 +718,7 @@ static void publish_burst_mean(
     ++s_mqtt_cycle_number;
 
     /* Valores invalidos vao como null no JSON */
-    char t_s[16], h_s[16], p_s[16], l_s[16], td_s[16], tr_s[16];
+    char t_s[16], h_s[16], p_s[16], l_s[16], td_s[16], tr_s[16], voc_s[16], nox_s[16];
 #define JNUM(buf, v, fmt) (is_valid(v) ? (snprintf(buf, sizeof buf, fmt, (double)(v)), buf) : "null")
 
     char payload[MQTT_PAYLOAD_MAX_LEN];
@@ -744,8 +740,8 @@ static void publish_burst_mean(
         "\"pressure_pa\":%s,"
         "\"lux\":%s,"
         "\"mic_db\":%.2f,"
-        "\"voc_index\":%.1f,"
-        "\"nox_index\":%.1f,"
+        "\"voc_index\":%s,"
+        "\"nox_index\":%s,"
         "\"f1\":%.0f,\"f2\":%.0f,\"f3\":%.0f,\"f4\":%.0f,"
         "\"f5\":%.0f,\"f6\":%.0f,\"f7\":%.0f,\"f8\":%.0f,"
         "\"clear\":%.0f,\"nir\":%.0f,"
@@ -782,8 +778,8 @@ static void publish_burst_mean(
         JNUM(p_s, m->press, "%.2f"),
         JNUM(l_s, m->lux, "%.2f"),
         m->mic_db,
-        m->voc,
-        m->nox,
+        JNUM(voc_s, m->voc, "%.1f"),
+        JNUM(nox_s, m->nox, "%.1f"),
         is_valid(m->f1) ? m->f1 : 0.0f, is_valid(m->f2) ? m->f2 : 0.0f,
         is_valid(m->f3) ? m->f3 : 0.0f, is_valid(m->f4) ? m->f4 : 0.0f,
         is_valid(m->f5) ? m->f5 : 0.0f, is_valid(m->f6) ? m->f6 : 0.0f,
@@ -849,22 +845,6 @@ static void publish_burst_mean(
     /* Margem para o radio encerrar os ultimos pacotes antes das leituras. */
     vTaskDelay(pdMS_TO_TICKS(MQTT_POST_TX_GUARD_MS));
     audio_ml_resume();
-}
-
-static void execute_light_sleep(void)
-{
-    const int BASE_SLEEP_MS = 10000;
-    printf("\n> Dormindo por %d segundos...\n", BASE_SLEEP_MS / 1000);
-    vTaskDelay(pdMS_TO_TICKS(50));
-
-    esp_err_t t_res = esp_sleep_enable_timer_wakeup(((uint64_t)BASE_SLEEP_MS) * 1000ULL);
-    esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);
-
-    if (t_res == ESP_OK) {
-        esp_light_sleep_start();
-    } else {
-        vTaskDelay(pdMS_TO_TICKS(BASE_SLEEP_MS));
-    }
 }
 
 static void process_long_cycle(const float *avg)

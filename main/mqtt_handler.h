@@ -14,6 +14,9 @@ extern "C" {
 void mqtt_app_start(void);
 bool mqtt_is_connected(void);
 
+/** true depois de mqtt_app_start() (Thread ligado); false com o radio desligado. */
+bool mqtt_is_started(void);
+
 /**
  * Publica em sensors/data com QoS 1 e retain, aguardando a confirmacao do
  * broker. Enquanto esta funcao estiver bloqueada, a task chamadora nao inicia
