@@ -14,6 +14,7 @@
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_pm.h"
 #include "esp_task_wdt.h"
 #include "esp_timer.h"
 
@@ -76,10 +77,41 @@ static const char *TAG = "AUDIO_ML";
 #define AUDIO_ML_STREAM_PRIORITY     2
 #define AUDIO_ML_STREAM_STACK        6144
 
+/*
+ * Escuta em ciclos (modo bateria).
+ * O nivel de "fundo" e aprendido sozinho (minimo por segundo, sobe devagar e
+ * desce rapido): na placa o silencio mede 55-62 dB conforme o ambiente, entao
+ * um limiar fixo nao serve. "Som" = pico de um bloco de 32 ms >= fundo + margem.
+ * Sem som por AUDIO_DUTY_QUIET_HOLD_S (e sem risco ativo nem gravacao pelo
+ * USB), o microfone passa a ficar AUDIO_DUTY_OFF_MS desligado e ~1 s ligado.
+ * Com o I2S desligado o chip pode entrar em light sleep. Qualquer som no
+ * segundo ligado volta a escuta continua, e esse audio vai para a IA.
+ * Pior caso: um evento comeca logo depois de o microfone desligar e e
+ * ouvido ~AUDIO_DUTY_OFF_MS depois.
+ */
+#ifndef AUDIO_DUTY_ENABLE
+#define AUDIO_DUTY_ENABLE            1
+#endif
+#define AUDIO_DUTY_QUIET_HOLD_S      30
+#define AUDIO_DUTY_OFF_MS            3000
+#define AUDIO_DUTY_WARMUP_CHUNKS     8       /* ~256 ms descartados ao religar o microfone */
+#define AUDIO_LOUD_MARGIN_DB         6.0f
+#define AUDIO_LEVEL_CHUNKS           31      /* ~1 s de blocos por avaliacao */
+#define AUDIO_FLOOR_FALL             0.30f   /* fundo desce rapido...        */
+#define AUDIO_FLOOR_RISE             0.02f   /* ...e sobe devagar (~50 s)    */
+
 #define AUDIO_ML_PLOT_THR_ON         TINYML_RISK_ON_THRESHOLD
 #define AUDIO_ML_PLOT_THR_OFF        TINYML_RISK_OFF_THRESHOLD
 
 static volatile float s_latest_mic_db = 0.0f;
+
+/* Escuta em ciclos */
+static volatile bool s_duty_mode = false;
+static float s_floor_db = 0.0f;              /* 0 = ainda nao medido */
+static int64_t s_last_loud_us = 0;
+
+/* CPU no maximo durante a inferencia (com PM, fora dela a CPU baixa o clock). */
+static esp_pm_lock_handle_t s_infer_pm_lock = NULL;
 
 static TaskHandle_t s_capture_task_handle = NULL;
 static TaskHandle_t s_infer_task_handle = NULL;
@@ -373,10 +405,11 @@ static void audio_infer_task(void *arg)
             continue;
         }
 
+        /* 250 ms (antes 20): acordar 50x/s impedia o light sleep. */
         if (xQueueReceive(
                 s_ready_buffers,
                 &buffer_index,
-                pdMS_TO_TICKS(20)) != pdTRUE) {
+                pdMS_TO_TICKS(250)) != pdTRUE) {
             continue;
         }
 
@@ -406,12 +439,18 @@ static void audio_infer_task(void *arg)
             continue;
         }
 
+        if (s_infer_pm_lock != NULL) {
+            esp_pm_lock_acquire(s_infer_pm_lock);
+        }
         const int64_t infer_t0_us = esp_timer_get_time();
         esp_err_t err =
             tinyml_runtime_infer_pcm16(
                 window_ptr(buffer_index),
                 AUDIO_ML_WINDOW_SAMPLES);
         const int64_t infer_us = esp_timer_get_time() - infer_t0_us;
+        if (s_infer_pm_lock != NULL) {
+            esp_pm_lock_release(s_infer_pm_lock);
+        }
 
         if (err != ESP_OK) {
             ESP_LOGE(
@@ -547,7 +586,8 @@ static void audio_stream_task(void *arg)
             printf("AUDSTOP,%lu,%lu\n", (unsigned long)s_stream_seq,
                    (unsigned long)s_stream_dropped);
         }
-        if (xQueueReceive(s_stream_queue, &chunk, pdMS_TO_TICKS(50)) != pdTRUE) {
+        /* Sem gravacao, acorda so 2x/s para ver os pedidos do PC. */
+        if (xQueueReceive(s_stream_queue, &chunk, pdMS_TO_TICKS(s_stream_on ? 50 : 500)) != pdTRUE) {
             continue;
         }
         if (!s_stream_on) {
@@ -569,7 +609,7 @@ static void audio_stream_cmd_task(void *arg)
         const int c = fgetc(stdin);
         if (c == EOF) {
             clearerr(stdin);
-            vTaskDelay(pdMS_TO_TICKS(20));
+            vTaskDelay(pdMS_TO_TICKS(200));   /* antes 20 ms: impedia o light sleep */
             continue;
         }
         if (c == 'S') {
@@ -580,6 +620,53 @@ static void audio_stream_cmd_task(void *arg)
     }
 }
 #endif /* AUDIO_ML_STREAM */
+
+#if AUDIO_ML_STREAM
+#define STREAM_ACTIVE() (s_stream_on)
+#else
+#define STREAM_ACTIVE() (false)
+#endif
+
+/*
+ * Avalia ~1 s de blocos: atualiza o fundo e diz se houve som acima dele.
+ */
+static bool level_second_done(float sec_min_db, float sec_max_db)
+{
+    if (s_floor_db <= 0.0f) {
+        s_floor_db = sec_min_db;
+    } else {
+        const float k = (sec_min_db < s_floor_db) ? AUDIO_FLOOR_FALL : AUDIO_FLOOR_RISE;
+        s_floor_db += k * (sec_min_db - s_floor_db);
+    }
+    const bool loud = sec_max_db >= s_floor_db + AUDIO_LOUD_MARGIN_DB;
+    if (loud) {
+        s_last_loud_us = esp_timer_get_time();
+    }
+    return loud;
+}
+
+/*
+ * Microfone desligado por AUDIO_DUTY_OFF_MS (o chip pode dormir), depois
+ * religa e descarta o inicio. Sai antes se o MQTT pedir pausa ou o PC
+ * comecar uma gravacao.
+ */
+static void duty_mic_off_period(int32_t *raw_buffer)
+{
+    mic_ics43434_set_enabled(false);
+    for (int t = 0; t < AUDIO_DUTY_OFF_MS; t += 250) {
+        esp_task_wdt_reset();
+        if (s_pause_requested || STREAM_ACTIVE()) {
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(250));
+    }
+    mic_ics43434_set_enabled(true);
+    for (int i = 0; i < AUDIO_DUTY_WARMUP_CHUNKS; ++i) {
+        if (read_exact_i2s(raw_buffer, AUDIO_ML_CHUNK_SAMPLES) != ESP_OK) {
+            break;
+        }
+    }
+}
 
 static void audio_capture_task(void *arg)
 {
@@ -621,8 +708,20 @@ static void audio_capture_task(void *arg)
     /* Watchdog: a captura volta aqui a cada bloco de 32 ms (ou 1 s se o I2S falhar). */
     esp_task_wdt_add(NULL);
 
+    int level_chunks = 0;
+    float sec_min_db = 1000.0f;
+    float sec_max_db = -1000.0f;
+    s_last_loud_us = esp_timer_get_time();
+
     while (1) {
         esp_task_wdt_reset();
+
+        if (s_duty_mode && (STREAM_ACTIVE() || s_last_notified_risk)) {
+            s_duty_mode = false;
+            s_last_loud_us = esp_timer_get_time();
+            ESP_LOGI(TAG, "Escuta continua (gravacao/risco)");
+        }
+
         if (s_pause_requested) {
             /* Descarta a janela parcial para nao misturar antes/depois do MQTT. */
             window_fill = 0;
@@ -654,6 +753,43 @@ static void audio_capture_task(void *arg)
         update_mic_level(
             raw_buffer,
             AUDIO_ML_CHUNK_SAMPLES);
+
+        {
+            const float db = s_latest_mic_db;
+            if (db < sec_min_db) sec_min_db = db;
+            if (db > sec_max_db) sec_max_db = db;
+        }
+        if (++level_chunks >= AUDIO_LEVEL_CHUNKS) {
+            const bool loud = level_second_done(sec_min_db, sec_max_db);
+            level_chunks = 0;
+            sec_min_db = 1000.0f;
+            sec_max_db = -1000.0f;
+
+#if AUDIO_DUTY_ENABLE
+            if (s_duty_mode && loud) {
+                /* Som no segundo ligado: volta a escuta continua e este
+                 * audio segue para a IA. */
+                s_duty_mode = false;
+                ESP_LOGI(TAG, "Escuta continua (som acima do fundo %.1f dB)", (double)s_floor_db);
+            } else if (s_duty_mode ||
+                       (!s_pause_requested && !STREAM_ACTIVE() && !s_last_notified_risk &&
+                        (esp_timer_get_time() - s_last_loud_us) >=
+                            (int64_t)AUDIO_DUTY_QUIET_HOLD_S * 1000000LL)) {
+                if (!s_duty_mode) {
+                    s_duty_mode = true;
+                    ESP_LOGI(TAG, "Escuta em ciclos (fundo %.1f dB, %d s sem som)",
+                             (double)s_floor_db, AUDIO_DUTY_QUIET_HOLD_S);
+                }
+                /* Segundo silencioso: descarta a janela parcial (sem IA) e
+                 * desliga o microfone ate o proximo ciclo. */
+                window_fill = 0;
+                duty_mic_off_period(raw_buffer);
+                continue;
+            }
+#else
+            (void)loud;
+#endif
+        }
 
 #if AUDIO_ML_STREAM
         /* Todo bloco vai para a gravacao, mesmo se a IA estiver atrasada. */
@@ -762,6 +898,12 @@ esp_err_t audio_ml_start(void)
 
         return err;
     }
+
+#if CONFIG_PM_ENABLE
+    if (esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "tinyml", &s_infer_pm_lock) != ESP_OK) {
+        s_infer_pm_lock = NULL;
+    }
+#endif
 
     err = tinyml_runtime_init();
 

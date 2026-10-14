@@ -13,6 +13,7 @@
 #include "esp_vfs_eventfd.h"
 #include "nvs_flash.h"
 #include "esp_sleep.h"
+#include "esp_pm.h"
 #include "esp_system.h"
 #include "driver/i2c_master.h"
 #include "driver/gpio.h"
@@ -43,6 +44,45 @@ static const char *TAG = "MAIN";
 #endif
 
 i2c_master_bus_handle_t bus_handle;
+
+/*
+ * Gerenciamento de energia: CPU a 160 MHz so quando alguem pede (inferencia,
+ * Thread), 40 MHz no resto, e light sleep automatico quando todas as tarefas
+ * estao paradas e nenhum periferico segura o clock (o I2S segura enquanto o
+ * microfone esta ligado; ver escuta em ciclos em audio_ml.c). Com o cabo USB
+ * conectado ao PC o light sleep fica bloqueado (CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION)
+ * para o monitor serial continuar funcionando.
+ */
+static void power_management_init(void)
+{
+#if CONFIG_PM_ENABLE
+    const esp_pm_config_t pm_config = {
+        .max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
+        .min_freq_mhz = 40,
+#if CONFIG_FREERTOS_USE_TICKLESS_IDLE
+        .light_sleep_enable = true,
+#endif
+    };
+    const esp_err_t err = esp_pm_configure(&pm_config);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "esp_pm_configure falhou: %s", esp_err_to_name(err));
+    }
+#endif
+}
+
+/*
+ * No light sleep o ESP-IDF isola todos os GPIOs (ficam flutuando). Estes
+ * mantem a configuracao normal durante o sono: GPIO19 (alimentacao dos
+ * sensores, NUNCA desliga), LED, I2C (21/22) e clock/WS do microfone (6/7).
+ */
+static void keep_pins_in_sleep(void)
+{
+    static const gpio_num_t pins[] = {GPIO_NUM_19, GPIO_NUM_15, GPIO_NUM_21, GPIO_NUM_22,
+                                      GPIO_NUM_6, GPIO_NUM_7};
+    for (size_t i = 0; i < sizeof(pins) / sizeof(pins[0]); ++i) {
+        gpio_sleep_sel_dis(pins[i]);
+    }
+}
 
 void app_main(void)
 {
@@ -75,6 +115,7 @@ void app_main(void)
     printf("RESET,%d,%s\n", (int)rr, rr_name);
 
     ESP_LOGI(TAG, "--- Inicializando Sistema ---");
+    power_management_init();
 
     //Inicialização de Sistema Básico (NVS, Netif, EventLoop)
     esp_err_t ret = nvs_flash_init();
@@ -123,6 +164,7 @@ void app_main(void)
     gpio_reset_pin(GPIO_NUM_15);
     gpio_set_level(GPIO_NUM_15, 0);
     gpio_set_direction(GPIO_NUM_15, GPIO_MODE_OUTPUT);
+    keep_pins_in_sleep();
 
     // Inicialização dos Sensores
     ESP_LOGI(TAG, "Inicializando Sensores...");
@@ -144,6 +186,7 @@ void app_main(void)
     if (audio_ml_start() != ESP_OK) {
         ESP_LOGE(TAG, "Falha ao iniciar pipeline de audio TinyML");
     }
+    keep_pins_in_sleep();   /* de novo: o I2S acabou de configurar os pinos 6/7 */
 
     //Criação da Task do OpenThread
 #if APP_ENABLE_THREAD
