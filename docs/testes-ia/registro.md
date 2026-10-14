@@ -40,3 +40,33 @@ Cada teste: data, firmware/modelo, cenário, CSV e conclusões. Os testes 1 e 2 
 1. **Os positivos do treino não são choro/grito.** O CREMA-D tem *frases* faladas com raiva, medo ou tristeza; não tem gritos nem choro (vocalizações não verbais). O `crying_baby` do ESC-50 foi excluído.
 2. Há só ~1 min de risco gravado pela placa (6 s no teste).
 3. A janela de 1 s a cada 2 s deixa metade do áudio sem análise.
+
+---
+
+## Teste 4: V8‑M na placa, conversa e choro/grito (13/10/2026, 23:46)
+
+- **Firmware:** fases A–D, V8‑M int8 (29 216 bytes), inferência a cada 1 s (~285 ms: log-mel 131 + rede 151), limiar 0,85 / 0,80, 2 votos em 4. USB no PC (sem light sleep).
+- **Arquivos:** `ai_20261013_234654.csv` (574 inferências, 575 s, 0 reinícios); log completo e gráficos em `logs/sessao_20261013_234654*` (fora do git).
+- **Cenário:** 0–300 s conversa normal do Igor; 300–575 s áudios de choro e grito tocados em sequência perto da placa.
+
+| Trecho | Janelas | p mediana | p90 | p máx | p ≥ 0,7 | p ≥ 0,85 | dB mediana |
+|---|---|---|---|---|---|---|---|
+| Conversa (0–300 s) | 298 | 0,164 | 0,406 | **0,680** | 0 | 0 | 62,2 |
+| Choro/grito (300–575 s) | 276 | 0,172 | 0,762 | 0,938 | 46 | 14 | 67,8 |
+
+Alarmes simulados no mesmo CSV:
+
+| Limiar | Regra | Conversa | Choro/grito |
+|---|---|---|---|
+| 0,85 (gravado) | 2 de 4 | 0 | 2 (igual à placa) |
+| 0,85 | 3 de 4 / 3 de 5 | 0 | 0 |
+| 0,80 | 2 de 4 | 0 | 6 |
+| **0,75** | **2 de 4** | **0** | **10** |
+| 0,70 | 2 de 4 | 0 | 14 |
+
+**Conclusões:**
+- A V8 separa bem: na conversa, p nunca passou de 0,68. Com a V7, a conversa e o silêncio ficavam em 0,34–0,45 (V6.1).
+- No choro e no grito, p passa de 0,85 só em janelas isoladas; com 0,85 quase nunca juntam 2 votos.
+- 3 votos piora a detecção (pede mais janelas altas); serve para reduzir alarme falso, que aqui foi zero.
+- **Mudança:** limiar 0,75 / 0,70, mantendo 2 votos em 4 (margem de 0,07 sobre o máximo da conversa).
+- Só 5 min de conversa: falta um teste longo de uso normal (TV, música, conversa) para confirmar os alarmes falsos.

@@ -20,10 +20,10 @@
 #define TINYML_MODEL_NAME   "V8"
 #endif
 #ifndef TINYML_RISK_ON_THRESHOLD
-#define TINYML_RISK_ON_THRESHOLD   0.85f   /* janela vota "risco" se p >= este valor */
+#define TINYML_RISK_ON_THRESHOLD   0.75f   /* janela vota "risco" se p >= este valor (teste 4: conversa max 0,68) */
 #endif
 #ifndef TINYML_RISK_OFF_THRESHOLD
-#define TINYML_RISK_OFF_THRESHOLD  0.80f   /* com risco ativo, mantem se p >= este   */
+#define TINYML_RISK_OFF_THRESHOLD  0.70f   /* com risco ativo, mantem se p >= este   */
 #endif
 #ifndef TINYML_HISTORY_SIZE
 #define TINYML_HISTORY_SIZE        4       /* janelas consideradas                   */
