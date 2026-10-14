@@ -38,7 +38,9 @@ constexpr uint8_t kRiskOnVotes = TINYML_RISK_ON_VOTES;
 constexpr uint8_t kRiskKeepVotes = TINYML_RISK_KEEP_VOTES;
 
 const char *TAG = "TINYML";
-#if TINYML_FEATURE_MEAN_NORM
+#if defined(TINYML_MODEL_NAME)
+constexpr const char *kModelName = TINYML_MODEL_NAME;
+#elif TINYML_FEATURE_MEAN_NORM
 constexpr const char *kModelName = "V7";
 #else
 constexpr const char *kModelName = "V6.1";

@@ -16,14 +16,17 @@
 #ifndef TINYML_FEATURE_MEAN_NORM
 #define TINYML_FEATURE_MEAN_NORM   1
 #endif
+#ifndef TINYML_MODEL_NAME
+#define TINYML_MODEL_NAME   "V8"
+#endif
 #ifndef TINYML_RISK_ON_THRESHOLD
-#define TINYML_RISK_ON_THRESHOLD   0.84f   /* janela vota "risco" se p >= este valor */
+#define TINYML_RISK_ON_THRESHOLD   0.85f   /* janela vota "risco" se p >= este valor */
 #endif
 #ifndef TINYML_RISK_OFF_THRESHOLD
-#define TINYML_RISK_OFF_THRESHOLD  0.79f   /* com risco ativo, mantem se p >= este   */
+#define TINYML_RISK_OFF_THRESHOLD  0.80f   /* com risco ativo, mantem se p >= este   */
 #endif
 #ifndef TINYML_HISTORY_SIZE
-#define TINYML_HISTORY_SIZE        3       /* janelas consideradas                   */
+#define TINYML_HISTORY_SIZE        4       /* janelas consideradas                   */
 #endif
 #ifndef TINYML_RISK_ON_VOTES
 #define TINYML_RISK_ON_VOTES       2       /* votos para ligar                       */

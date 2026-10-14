@@ -30,7 +30,7 @@ static const char *TAG = "AUDIO_ML";
  * 1 = inferência a cada 1 segundo
  * 2 = inferência a cada 2 segundos
  */
-#define AUDIO_ML_INFERENCE_DIVIDER   2
+#define AUDIO_ML_INFERENCE_DIVIDER   1
 
 #define AUDIO_CAPTURE_STACK_SIZE     4096
 #define AUDIO_CAPTURE_PRIORITY       6
