@@ -15,6 +15,9 @@ Uso (feche o idf.py monitor antes; a porta so pode ser aberta por um programa):
   python3 tools/monitor.py --port /dev/ttyACM0 --window 600   # so os ultimos 10 min
 
 Ctrl+C (ou fechar uma janela) termina; os graficos sao salvos em PNG ao lado do log.
+Se a porta cair (cabo, PC voltando da suspensao), o monitor reabre sozinho.
+Sessao longa sem o PC dormir:
+  systemd-inhibit --what=sleep:idle python3 tools/monitor.py --port /dev/ttyACM0 --window 1800
 Para analisar depois: python3 tools/ai_plot.py --file logs/sessao_<data>.txt --png ia.png
 
 Dependencias: pip install pyserial matplotlib
@@ -29,6 +32,24 @@ from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from ai_plot import ANSI, FIELDS, NAN, Plot, Timeline, parse, read_port, summary  # noqa: E402
+
+
+def read_port_forever(port, baud):
+    """Como read_port, mas se a porta cair (cabo, USB reiniciado, PC voltando
+    da suspensao) espera e reabre, em vez de encerrar a sessao."""
+    while True:
+        try:
+            yield from read_port(port, baud)
+        except Exception as e:  # serial.SerialException, OSError
+            msg = f"[{datetime.now():%H:%M:%S}] >>> porta {port} caiu ({e.__class__.__name__}); tentando reabrir..."
+            print(msg)
+            yield "#MONITOR " + msg
+            while True:
+                time.sleep(2)
+                if os.path.exists(port):
+                    break
+                yield None
+            time.sleep(1)
 
 # Linha de amostra do burst:
 #   "  01 | 29.48 |  65.7 | 29.24 | 1009.58 |    13.2 | 65.2 |   0 | --- |    51     5"
@@ -144,7 +165,7 @@ def main():
 
     last_draw = 0.0
     try:
-        for line in read_port(args.port, args.baud):
+        for line in read_port_forever(args.port, args.baud):
             if line is not None:
                 line = line.rstrip("\r")
                 flog.write(f"[{datetime.now():%H:%M:%S.%f}"[:-3] + "] " + line + "\n")
