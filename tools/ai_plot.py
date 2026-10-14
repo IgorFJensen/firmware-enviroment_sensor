@@ -108,15 +108,18 @@ def read_port(port, baud):
     ser.rts = False
     ser.open()
     buf = b""
-    while True:
-        chunk = ser.read(1024)
-        if not chunk:
-            yield None
-            continue
-        buf += chunk
-        while b"\n" in buf:
-            raw, buf = buf.split(b"\n", 1)
-            yield raw.decode("utf-8", "replace")
+    try:
+        while True:
+            chunk = ser.read(1024)
+            if not chunk:
+                yield None
+                continue
+            buf += chunk
+            while b"\n" in buf:
+                raw, buf = buf.split(b"\n", 1)
+                yield raw.decode("utf-8", "replace")
+    finally:
+        ser.close()      # porta caiu ou o programa terminou: libera o arquivo
 
 
 def read_file(path):

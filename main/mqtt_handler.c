@@ -151,6 +151,14 @@ void mqtt_app_start(void)
         .credentials.client_id = MQTT_CLIENT_ID,
         .credentials.authentication.password = MQTT_PASSWORD,
         .session.keepalive = 60,
+        /*
+         * Reenvio de QoS 1 sem PUBACK. O padrao do esp-mqtt e 1 s, mas como
+         * Sleepy End Device o PUBACK so chega no proximo poll (1 s): quase
+         * toda mensagem era reenviada (duplicatas e mais picos de TX, a causa
+         * do brownout). 5 s > 3 polls. Duplicatas que ainda escaparem tem o
+         * mesmo alert_seq / cycle e podem ser descartadas no consumidor.
+         */
+        .session.message_retransmit_timeout = 5000,
     };
 
     s_mqtt_client = esp_mqtt_client_init(&mqtt_cfg);

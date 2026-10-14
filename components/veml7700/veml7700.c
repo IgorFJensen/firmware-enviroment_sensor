@@ -283,9 +283,9 @@ float veml7700_raw_to_lux(uint16_t raw)
      * Correcao de nao-linearidade da Vishay (app note "Designing the
      * VEML7700 Into an Application"): acima de ~1000 lx a resposta deixa
      * de ser linear e a leitura fica BAIXA sem esta correcao.
+     * Aplicada em TODA a faixa (abaixo de ~100 lx e ~x1,0023): aplicar so
+     * acima de 1000 lx criava um salto de 7,5 % (999 lx -> 999, 1001 -> 1076).
      */
-    if (lux > 1000.0f) {
-        lux = (((6.0135e-13f * lux - 9.3924e-9f) * lux + 8.1488e-5f) * lux + 1.0023f) * lux;
-    }
+    lux = (((6.0135e-13f * lux - 9.3924e-9f) * lux + 8.1488e-5f) * lux + 1.0023f) * lux;
     return lux;
 }

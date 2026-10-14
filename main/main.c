@@ -161,6 +161,14 @@ void app_main(void)
     gpio_config(&pwr_cfg);
     gpio_set_level(GPIO_NUM_19, 1);
     gpio_sleep_sel_dis(GPIO_NUM_19);
+    /*
+     * Hold do pad: trava o GPIO19 em 1 tambem durante resets do chip (panico,
+     * watchdog, esp_restart). Sem isso, a cada reinicio o pino voltava a ser
+     * entrada e a placa de sensores desligava por instantes (perdendo o estado
+     * do SGP41). So um power-down (placa desligada) libera o hold; no boot
+     * seguinte a linha acima ja deixa o nivel em 1 antes de travar de novo.
+     */
+    gpio_hold_en(GPIO_NUM_19);
     gpio_reset_pin(GPIO_NUM_15);
     gpio_set_level(GPIO_NUM_15, 0);
     gpio_set_direction(GPIO_NUM_15, GPIO_MODE_OUTPUT);

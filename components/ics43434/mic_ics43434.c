@@ -52,17 +52,23 @@ esp_err_t mic_ics43434_init(void) {
     err = i2s_channel_init_std_mode(rx_chan, &std_cfg);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Falha ao inicializar modo padrão do I2S");
+    } else {
+        err = i2s_channel_enable(rx_chan);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "Falha ao habilitar o canal I2S");
+        }
+    }
+
+    if (err != ESP_OK) {
+        /* Apaga o canal: senao rx_chan fica != NULL e uma nova chamada
+         * retornaria ESP_OK com o microfone morto. */
+        i2s_del_channel(rx_chan);
+        rx_chan = NULL;
         return err;
     }
 
-    err = i2s_channel_enable(rx_chan);
-    if (err == ESP_OK) {
-        ESP_LOGI(TAG, "Microfone I2S ICS-43434 inicializado com sucesso!");
-    } else {
-        ESP_LOGE(TAG, "Falha ao habilitar o canal I2S");
-    }
-
-    return err;
+    ESP_LOGI(TAG, "Microfone I2S ICS-43434 inicializado com sucesso!");
+    return ESP_OK;
 }
 
 esp_err_t mic_ics43434_read(int32_t *buffer, size_t buffer_len_bytes, size_t *bytes_read) {

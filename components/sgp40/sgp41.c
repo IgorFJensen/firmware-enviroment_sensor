@@ -23,7 +23,7 @@ static bool algorithms_initialized = false;
 
 #define SGP41_ADDR             0x59
 #define SGP41_I2C_HZ           100000
-#define I2C_TIMEOUT_MS         1000
+#define I2C_TIMEOUT_MS         100    /* antes 1000: com 3 tentativas, I2C travado segurava o portao ~15 s */
 #define SGP41_RETRY_COUNT      3
 #define SGP41_RETRY_DELAY_MS   5
 

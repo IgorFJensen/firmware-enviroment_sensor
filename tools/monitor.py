@@ -44,12 +44,16 @@ def read_port_forever(port, baud):
             msg = f"[{datetime.now():%H:%M:%S}] >>> porta {port} caiu ({e.__class__.__name__}); tentando reabrir..."
             print(msg)
             yield "#MONITOR " + msg
-            while True:
-                time.sleep(2)
-                if os.path.exists(port):
-                    break
+            # espera em passos curtos, devolvendo None para os graficos
+            # continuarem respondendo (antes: sleep de 3 s congelava a janela)
+            t_retry = time.time() + 2.0
+            while time.time() < t_retry or not os.path.exists(port):
+                time.sleep(0.2)
                 yield None
-            time.sleep(1)
+            t_retry = time.time() + 1.0      # deixa o USB terminar de enumerar
+            while time.time() < t_retry:
+                time.sleep(0.2)
+                yield None
 
 # Linha de amostra do burst:
 #   "  01 | 29.48 |  65.7 | 29.24 | 1009.58 |    13.2 | 65.2 |   0 | --- |    51     5"

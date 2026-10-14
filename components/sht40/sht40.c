@@ -111,8 +111,9 @@ esp_err_t sht40_read_serial(uint32_t *serial)
     if (ret != ESP_OK) return ret;
 
     /*
-     * CONFIG_FREERTOS_HZ=100: pdMS_TO_TICKS(1) resulta em 0 ticks.
-     * Aguarda de fato o SHT40 preparar a resposta do comando 0x89.
+     * Aguarda o SHT40 preparar a resposta do comando 0x89 (serial).
+     * Com o tick em 1000 Hz daria para usar vTaskDelay, mas 2 ms de espera
+     * ativa so acontece no init.
      */
     esp_rom_delay_us(2000);
 

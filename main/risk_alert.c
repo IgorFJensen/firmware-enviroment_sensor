@@ -9,10 +9,12 @@
 #include <stdio.h>
 
 #include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 
 #include "esp_log.h"
+#include "esp_task_wdt.h"
 #include "esp_timer.h"
 
 #include "audio_ml.h"
@@ -27,8 +29,6 @@ static const char *TAG = "RISK_ALERT";
 #define RISK_ALERT_TASK_PRIORITY      5
 #define RISK_ALERT_TASK_STACK         4096
 
-#define NOTIFY_RISK_START             (1UL << 0)
-#define NOTIFY_RISK_END               (1UL << 1)
 
 #define ALERT_PAYLOAD_MAX_LEN         320
 #define ALERT_PUBLISH_TIMEOUT_MS      5000
@@ -38,6 +38,12 @@ static const char *TAG = "RISK_ALERT";
 #define ALERT_AUDIO_PAUSE_TIMEOUT_MS  1500
 #define ALERT_PRE_TX_QUIET_MS         20
 #define ALERT_POST_TX_GUARD_MS        100
+/* Folga entre alertas seguidos da fila: deixa as tasks de sensores (prioridade
+ * menor) passarem pelo portao, senao 8 envios lentos seguidos passavam de 30 s
+ * e o watchdog reiniciava a placa. */
+#define ALERT_BETWEEN_SENDS_MS        600
+/* Espera no portao em passos, alimentando o watchdog de quem espera. */
+#define GATE_WAIT_STEP_MS             5000
 
 /*
  * Fila de alertas pendentes. Antes o alerta desistia apos 3 tentativas de 1 s
@@ -63,11 +69,23 @@ static unsigned s_pending_count = 0;
 static TaskHandle_t s_alert_task = NULL;
 static SemaphoreHandle_t s_sensor_gate = NULL;
 static uint32_t s_alert_sequence = 0;
+/* Mudancas de estado da IA, na ordem em que aconteceram. Antes eram dois bits
+ * de notificacao (inicio/fim): se "fim" e depois "inicio" chegassem durante um
+ * envio, eles eram enfileirados como inicio->fim e o broker ficava com "fim"
+ * com o risco ativo. */
+static QueueHandle_t s_event_queue = NULL;
 
 void risk_alert_sensor_gate_enter(void)
 {
-    if (s_sensor_gate != NULL) {
-        xSemaphoreTake(s_sensor_gate, portMAX_DELAY);
+    if (s_sensor_gate == NULL) {
+        return;
+    }
+    /* Quem esta no watchdog (sensores, SGP41) nao pode esperar 30 s parado. */
+    const bool in_wdt = (esp_task_wdt_status(NULL) == ESP_OK);
+    while (xSemaphoreTake(s_sensor_gate, pdMS_TO_TICKS(GATE_WAIT_STEP_MS)) != pdTRUE) {
+        if (in_wdt) {
+            esp_task_wdt_reset();
+        }
     }
 }
 
@@ -78,25 +96,34 @@ void risk_alert_sensor_gate_exit(void)
     }
 }
 
-/* Roda na task de inferencia: so notifica, nunca bloqueia. */
+/* Roda na task de inferencia: guarda o estado da IA no momento da mudanca e
+ * poe na fila, sem bloquear. */
 static void on_risk_change(bool risk_active, void *ctx)
 {
     (void)ctx;
+    if (s_event_queue == NULL) {
+        return;
+    }
 
-    if (s_alert_task != NULL) {
-        xTaskNotify(
-            s_alert_task,
-            risk_active ? NOTIFY_RISK_START : NOTIFY_RISK_END,
-            eSetBits);
+    audio_ml_risk_status_t audio = {0};
+    const bool valid = (audio_ml_get_risk_status(&audio) == ESP_OK);
+    const alert_event_t ev = {
+        .risk_active = risk_active,
+        .seq = 0,   /* numerado pela task de alerta */
+        .detected_us = esp_timer_get_time(),
+        .probability = valid ? audio.probability : 0.0f,
+        .history_average = valid ? audio.history_average : 0.0f,
+        .votes = valid ? audio.positive_votes : 0U,
+        .history = valid ? audio.history_count : 0U,
+    };
+    if (xQueueSend(s_event_queue, &ev, 0) != pdTRUE) {
+        ESP_LOGW(TAG, "Fila de eventos de risco cheia; evento descartado");
     }
 }
 
-/* Guarda o evento com o estado da IA no momento da deteccao. */
-static void enqueue_event(bool risk_active)
+/* Passa o evento para a fila de envio (a mais antiga e descartada se cheia). */
+static void enqueue_event(const alert_event_t *in)
 {
-    audio_ml_risk_status_t audio = {0};
-    const bool valid = (audio_ml_get_risk_status(&audio) == ESP_OK);
-
     if (s_pending_count == ALERT_QUEUE_LEN) {
         /* Com o radio desligado (sem MQTT) a fila enche sempre: nao polui o log. */
         if (mqtt_is_started()) {
@@ -108,13 +135,11 @@ static void enqueue_event(bool risk_active)
     }
 
     alert_event_t *ev = &s_pending[(s_pending_head + s_pending_count) % ALERT_QUEUE_LEN];
-    ev->risk_active = risk_active;
+    *ev = *in;
     ev->seq = ++s_alert_sequence;
-    ev->detected_us = esp_timer_get_time();
-    ev->probability = valid ? audio.probability : 0.0f;
-    ev->history_average = valid ? audio.history_average : 0.0f;
-    ev->votes = valid ? audio.positive_votes : 0U;
-    ev->history = valid ? audio.history_count : 0U;
+    if (ev->risk_active) {
+        ESP_LOGW(TAG, "IA detectou RISCO: alerta seq=%" PRIu32 " na fila de envio", ev->seq);
+    }
     ++s_pending_count;
 }
 
@@ -202,25 +227,13 @@ static esp_err_t try_send(const alert_event_t *ev)
     return err;
 }
 
-static void take_notifications(uint32_t events)
-{
-    /* Se inicio e fim chegarem juntos, enfileira na ordem em que ocorreram. */
-    if ((events & NOTIFY_RISK_START) != 0U) {
-        ESP_LOGW(TAG, "IA detectou RISCO: alerta na fila de envio");
-        enqueue_event(true);
-    }
-    if ((events & NOTIFY_RISK_END) != 0U) {
-        enqueue_event(false);
-    }
-}
-
 static void risk_alert_task(void *arg)
 {
     (void)arg;
     bool warned_offline = false;
 
     while (1) {
-        uint32_t events = 0;
+        alert_event_t in;
         /*
          * Sem pendencias: dorme ate a IA notificar. Com pendencias: tenta de novo
          * a cada 2 s (ou 30 s enquanto o MQTT nem foi iniciado, radio desligado).
@@ -228,8 +241,11 @@ static void risk_alert_task(void *arg)
         const TickType_t wait = (s_pending_count == 0U) ? portMAX_DELAY
                               : mqtt_is_started()       ? pdMS_TO_TICKS(ALERT_RETRY_DELAY_MS)
                                                         : pdMS_TO_TICKS(ALERT_IDLE_RETRY_MS);
-        if (xTaskNotifyWait(0, UINT32_MAX, &events, wait) == pdTRUE) {
-            take_notifications(events);
+        if (xQueueReceive(s_event_queue, &in, wait) == pdTRUE) {
+            enqueue_event(&in);
+            while (xQueueReceive(s_event_queue, &in, 0) == pdTRUE) {
+                enqueue_event(&in);   /* mantem a ordem real dos eventos */
+            }
         }
 
         while (s_pending_count > 0U) {
@@ -238,6 +254,12 @@ static void risk_alert_task(void *arg)
                 s_pending_head = (s_pending_head + 1U) % ALERT_QUEUE_LEN;
                 --s_pending_count;
                 warned_offline = false;
+                if (s_pending_count > 0U) {
+                    vTaskDelay(pdMS_TO_TICKS(ALERT_BETWEEN_SENDS_MS));
+                    while (xQueueReceive(s_event_queue, &in, 0) == pdTRUE) {
+                        enqueue_event(&in);
+                    }
+                }
                 continue;
             }
             if (err == ESP_ERR_INVALID_STATE && !warned_offline && mqtt_is_started()) {
@@ -257,8 +279,9 @@ esp_err_t risk_alert_start(void)
     }
 
     s_sensor_gate = xSemaphoreCreateMutex();
-    if (s_sensor_gate == NULL) {
-        ESP_LOGE(TAG, "Sem memoria para o portao dos sensores");
+    s_event_queue = xQueueCreate(ALERT_QUEUE_LEN, sizeof(alert_event_t));
+    if (s_sensor_gate == NULL || s_event_queue == NULL) {
+        ESP_LOGE(TAG, "Sem memoria para o portao dos sensores / fila de eventos");
         return ESP_ERR_NO_MEM;
     }
 

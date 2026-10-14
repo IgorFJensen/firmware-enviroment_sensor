@@ -162,8 +162,19 @@ static int burst_buffer_count = 0;
 // SGP41: escrito pela sgp_task, lido pela tarefa de sensores.
 static bool s_sgp41_ready = false;
 static volatile int32_t s_last_voc_index = 100;
-static volatile int64_t s_last_sgp_update_us = 0;
-static volatile int64_t s_first_sgp_index_us = 0;
+/* int64 no RV32 sao duas palavras: escrita e leitura protegidas (sgp_task x
+ * sensor_task, mesma prioridade com time slicing) para nao ler meio valor. */
+static int64_t s_last_sgp_update_us = 0;
+static int64_t s_first_sgp_index_us = 0;
+static portMUX_TYPE s_sgp_mux = portMUX_INITIALIZER_UNLOCKED;
+
+static void sgp_times_get(int64_t *last_us, int64_t *first_us)
+{
+    taskENTER_CRITICAL(&s_sgp_mux);
+    *last_us = s_last_sgp_update_us;
+    *first_us = s_first_sgp_index_us;
+    taskEXIT_CRITICAL(&s_sgp_mux);
+}
 static volatile uint32_t s_sgp_ok_count = 0;
 /* Compensacao do SGP41: UR/T locais do SHT40 (sem offset), da tarefa de sensores. */
 static volatile float s_comp_rh = 50.0f;
@@ -260,8 +271,10 @@ static void sgp_task(void *arg)
         if (err == ESP_OK) {
             const int64_t now_us = esp_timer_get_time();
             s_last_voc_index = voc;
+            taskENTER_CRITICAL(&s_sgp_mux);
             s_last_sgp_update_us = now_us;
             if (s_first_sgp_index_us == 0) s_first_sgp_index_us = now_us;
+            taskEXIT_CRITICAL(&s_sgp_mux);
             s_sgp_ok_count++;
         } else {
             ESP_LOGW(TAG, "SGP41 falhou: %s", esp_err_to_name(err));
@@ -390,8 +403,10 @@ static void initialize_hardware(i2c_master_bus_handle_t bus_handle)
         s_comp_t = h.temperature;
     }
 
+    taskENTER_CRITICAL(&s_sgp_mux);
     s_last_sgp_update_us = 0;
     s_first_sgp_index_us = 0;
+    taskEXIT_CRITICAL(&s_sgp_mux);
     s_sgp_ok_count = 0;
     printf(C_CYN LINE_EQ C_RST "\n");
     vTaskDelay(pdMS_TO_TICKS(100));
@@ -405,10 +420,12 @@ static float read_microphone_db(void)
 
 static bool gas_index_ready(void)
 {
-    if (!s_sgp41_ready || s_first_sgp_index_us == 0) return false;
+    int64_t last_us, first_us;
+    sgp_times_get(&last_us, &first_us);
+    if (!s_sgp41_ready || first_us == 0) return false;
     /* Conditioning com falha nao bloqueia para sempre: depois de 10
      * leituras boas consideramos o sensor operando. */
-    return (esp_timer_get_time() - s_first_sgp_index_us) >= (int64_t)GAS_INDEX_WARMUP_S * 1000000LL;
+    return (esp_timer_get_time() - first_us) >= (int64_t)GAS_INDEX_WARMUP_S * 1000000LL;
 }
 
 static void execute_short_burst(int burst_index, int total_repeats, burst_hist_t *out)
@@ -472,8 +489,10 @@ static void execute_short_burst(int burst_index, int total_repeats, burst_hist_t
         b_lux[s]      = (veml_ret == ESP_OK) ? veml7700_raw_to_lux(als_raw) : INVALID_F;
         if (veml_ret == ESP_OK && als_raw >= 65535) veml_sat = true;
         b_mic[s]      = current_db;
-        const bool sgp_fresh = (s_last_sgp_update_us != 0) &&
-                               (esp_timer_get_time() - s_last_sgp_update_us) < SGP_STALE_US;
+        int64_t sgp_last_us, sgp_first_us;
+        sgp_times_get(&sgp_last_us, &sgp_first_us);
+        const bool sgp_fresh = (sgp_last_us != 0) &&
+                               (esp_timer_get_time() - sgp_last_us) < SGP_STALE_US;
         /* Indice 0 = algoritmo ainda no blackout inicial (faixa valida 1-500). */
         b_voc[s]      = (sgp_fresh && s_last_voc_index > 0) ? (float)s_last_voc_index : INVALID_F;
         b_nox[s]      = INVALID_F;   /* NOx descartado (modo baixo consumo) */
@@ -485,8 +504,11 @@ static void execute_short_burst(int burst_index, int total_repeats, burst_hist_t
         }
 
 #if TERM_PRINT_EACH_SAMPLE
+        /* A linha inteira e montada antes e sai num printf so: em pedacos, uma
+         * linha "AI," da inferencia caia no meio e o monitor perdia a amostra. */
         char a[12], b[12], c[12], d[12], e[12], f[12];
-        printf("  %02d | %5s | %5s | %5s | %7s | %7s | %4.1f | %3s | --- | %5.0f %5.0f",
+        char line[192];
+        int n = snprintf(line, sizeof line, "  %02d | %5s | %5s | %5s | %7s | %7s | %4.1f | %3s | --- | %5.0f %5.0f",
                s + 1,
                fmt_val(a, sizeof a, b_temp[s], "%5.2f"),
                fmt_val(b, sizeof b, b_hum[s], "%5.1f"),
@@ -497,10 +519,13 @@ static void execute_short_burst(int burst_index, int total_repeats, burst_hist_t
                is_valid(b_f[8][s]) ? b_f[8][s] : 0.0f,
                is_valid(b_f[9][s]) ? b_f[9][s] : 0.0f);
 #if TERM_PRINT_SPECTRAL_SAMPLE
-        printf("  | %.0f %.0f %.0f %.0f %.0f %.0f %.0f %.0f",
-               b_f[0][s], b_f[1][s], b_f[2][s], b_f[3][s], b_f[4][s], b_f[5][s], b_f[6][s], b_f[7][s]);
+        if (n > 0 && n < (int)sizeof line) {
+            n += snprintf(line + n, sizeof line - n, "  | %.0f %.0f %.0f %.0f %.0f %.0f %.0f %.0f",
+                          b_f[0][s], b_f[1][s], b_f[2][s], b_f[3][s], b_f[4][s], b_f[5][s], b_f[6][s], b_f[7][s]);
+        }
 #endif
-        printf("\n");
+        (void)n;
+        printf("%s\n", line);
 #endif
 
         vTaskDelayUntil(&next_sample_tick, pdMS_TO_TICKS(SAMPLE_INTERVAL_MS));

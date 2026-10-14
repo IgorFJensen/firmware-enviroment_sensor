@@ -55,7 +55,8 @@ esp_err_t tinyml_runtime_init(void);
 
 /**
  * Processa exatamente um segundo de audio PCM16 mono a 16 kHz.
- * A decisao final usa 3 de 5 janelas e histerese.
+ * A decisao final usa TINYML_RISK_ON_VOTES de TINYML_HISTORY_SIZE janelas
+ * (hoje 2 de 4) e histerese (TINYML_RISK_ON/OFF_THRESHOLD).
  */
 esp_err_t tinyml_runtime_infer_pcm16(const int16_t *pcm, size_t sample_count);
 

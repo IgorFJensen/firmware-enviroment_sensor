@@ -385,20 +385,24 @@ esp_err_t as7341_init(i2c_master_bus_handle_t i2c_bus)
         return ret;
     }
 
-    if (id != 0x24) {
+    if ((id & 0xFC) != 0x24) {   /* ID nos bits 7:2; bits 1:0 sao reservados */
         ESP_LOGE(TAG, "Sensor nao encontrado (ID=0x%02X)", id);
         return ESP_FAIL;
     }
 
-    /* Force hardware Power ON and register setup on every init invocation */
-    as7341_set_enable(true, false, false);
+    /* Liga o sensor e configura integracao e ganho. Se alguma escrita falhar
+     * o init falha: senao o sensor mediria com os padroes de fabrica
+     * (ATIME=0 -> ~2,8 ms, ganho 256x) e entregaria espectros errados. */
+    ret = as7341_set_enable(true, false, false);
     vTaskDelay(pdMS_TO_TICKS(10));
-
-    /* Apply integration time and gain profiles to unbrick measurements */
-    as7341_write_reg(AS7341_REG_ATIME, 29);
-    as7341_write_reg(AS7341_REG_ASTEP_L, 0xE7);
-    as7341_write_reg(AS7341_REG_ASTEP_H, 0x03);
-    as7341_write_reg(AS7341_REG_CFG1, 0x06); // AGAIN=6 -> ganho 32x (7 seria 64x)
+    if (ret == ESP_OK) ret = as7341_write_reg(AS7341_REG_ATIME, 29);
+    if (ret == ESP_OK) ret = as7341_write_reg(AS7341_REG_ASTEP_L, 0xE7);
+    if (ret == ESP_OK) ret = as7341_write_reg(AS7341_REG_ASTEP_H, 0x03);
+    if (ret == ESP_OK) ret = as7341_write_reg(AS7341_REG_CFG1, 0x06); // AGAIN=6 -> ganho 32x (7 seria 64x)
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "Falha configurando o AS7341: %s", esp_err_to_name(ret));
+        return ret;
+    }
 
     ESP_LOGI(TAG, "AS7341 inicializado e registrado com sucesso");
     return ESP_OK;
