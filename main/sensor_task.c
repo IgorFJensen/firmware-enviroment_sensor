@@ -57,12 +57,17 @@ static const char *TAG = "SENSOR_TASK";
 #define BURST_DURATION_MS          10000
 #define BURST_SAMPLES              (BURST_DURATION_MS / SAMPLE_INTERVAL_MS)
 
-/* Gas Index: periodo nominal 1 s. Com amostragem a cada 500 ms, um limiar
- * de exatamente 1.000 s fazia o update cair as vezes para 1.5 s (jitter). */
-#define SGP_UPDATE_MIN_US          950000LL
-/* VOC/NOx so valem se o SGP41 deu leitura boa ha pouco; senao vao como null
- * (antes, com o sensor em falha, saiam os valores iniciais 100/1 como dado). */
-#define SGP_STALE_US               5000000LL
+/*
+ * SGP41 em modo de baixo consumo, so VOC (o NOx foi descartado): uma tarefa
+ * propria mede a cada 10 s exatos (GasIndexAlgorithm_SAMPLING_INTERVAL), com
+ * o heater ligado so ~170 ms. Em tarefa separada, o envio MQTT da tarefa de
+ * sensores nao atrasa mais o ritmo que o algoritmo da Sensirion espera.
+ */
+#define SGP_PERIOD_MS              10000
+#define SGP_TASK_STACK_SIZE        3072
+/* VOC so vale se o SGP41 deu leitura boa ha pouco (2 periodos e meio);
+ * senao vai como null. O NOx vai sempre como null. */
+#define SGP_STALE_US               25000000LL
 
 /* AS7341: ATIME=29, ASTEP=999 -> fundo de escala (29+1)*(999+1) = 30000 */
 #define AS7341_FULL_SCALE          30000.0f
@@ -154,14 +159,15 @@ static burst_hist_t burst_buffer[BURST_CIRCULAR_SIZE];
 static int burst_buffer_head = 0;
 static int burst_buffer_count = 0;
 
-// SGP41 follows the 1 s cadence expected by the Sensirion Gas Index Algorithm.
+// SGP41: escrito pela sgp_task, lido pela tarefa de sensores.
 static bool s_sgp41_ready = false;
-static bool s_sgp41_conditioned = false;
-static int32_t s_last_voc_index = 100;
-static int32_t s_last_nox_index = 1;
-static int64_t s_last_sgp_update_us = 0;
-static int64_t s_first_sgp_index_us = 0;
-static uint32_t s_sgp_ok_count = 0;
+static volatile int32_t s_last_voc_index = 100;
+static volatile int64_t s_last_sgp_update_us = 0;
+static volatile int64_t s_first_sgp_index_us = 0;
+static volatile uint32_t s_sgp_ok_count = 0;
+/* Compensacao do SGP41: UR/T locais do SHT40 (sem offset), da tarefa de sensores. */
+static volatile float s_comp_rh = 50.0f;
+static volatile float s_comp_t = 25.0f;
 static uint32_t s_mqtt_cycle_number = 0;
 
 // --- FORWARD DECLARATIONS ---
@@ -234,6 +240,37 @@ static const char *tag_ok(bool bad, bool valid, const char *bad_txt)
     return out[k];
 }
 
+// --- SGP41 (VOC, 10 s) ---
+
+static void sgp_task(void *arg)
+{
+    (void)arg;
+    esp_task_wdt_add(NULL);
+    TickType_t next = xTaskGetTickCount();
+
+    while (1) {
+        esp_task_wdt_reset();
+
+        /* Mesmo portao da tarefa de sensores: sem I2C durante o envio de um alerta. */
+        risk_alert_sensor_gate_enter();
+        int32_t voc = s_last_voc_index;
+        const esp_err_t err = sgp41_get_voc_index_low_power(s_comp_rh, s_comp_t, &voc);
+        risk_alert_sensor_gate_exit();
+
+        if (err == ESP_OK) {
+            const int64_t now_us = esp_timer_get_time();
+            s_last_voc_index = voc;
+            s_last_sgp_update_us = now_us;
+            if (s_first_sgp_index_us == 0) s_first_sgp_index_us = now_us;
+            s_sgp_ok_count++;
+        } else {
+            ESP_LOGW(TAG, "SGP41 falhou: %s", esp_err_to_name(err));
+        }
+
+        vTaskDelayUntil(&next, pdMS_TO_TICKS(SGP_PERIOD_MS));
+    }
+}
+
 // --- MAIN TASK LOOP ---
 
 static void sensor_loop_task(void *pvParameters)
@@ -242,6 +279,12 @@ static void sensor_loop_task(void *pvParameters)
     setvbuf(stdout, NULL, _IONBF, 0);
 
     initialize_hardware(bus_handle);
+
+    if (s_sgp41_ready &&
+        xTaskCreate(sgp_task, "sgp_task", SGP_TASK_STACK_SIZE, NULL, SENSOR_TASK_PRIORITY, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "Falha criando a tarefa do SGP41");
+        s_sgp41_ready = false;
+    }
 
     /*
      * Watchdog (CONFIG_ESP_TASK_WDT_TIMEOUT_S = 30 s, com panico -> reinicio).
@@ -341,38 +384,10 @@ static void initialize_hardware(i2c_master_bus_handle_t bus_handle)
     const bool sht_first_ok = (sht40_read_data(&h) == ESP_OK);
     veml7700_read_als(&als_raw);
 
-    /*
-     * O NOx do SGP41 precisa de aproximadamente 10 s de conditioning.
-     * Como GPIO19 permanece ligado, fazemos essa etapa uma unica vez.
-     * Compensacao usa T/UR do SHT40 (recomendacao Sensirion).
-     */
-    if (s_sgp41_ready && !s_sgp41_conditioned) {
-        printf("  SGP41: conditioning de 10 s ");
-
-        bool conditioning_ok = true;
-        for (int i = 0; i < 10; ++i) {
-            uint16_t voc_raw = 0;
-            risk_alert_sensor_gate_enter();
-            esp_err_t err = sgp41_execute_conditioning(
-                sht_first_ok ? h.humidity : 50.0f,
-                sht_first_ok ? h.temperature : 25.0f,
-                &voc_raw);
-            risk_alert_sensor_gate_exit();
-
-            if (err != ESP_OK) {
-                conditioning_ok = false;
-                printf(C_RED "x" C_RST);
-            } else {
-                printf(".");
-            }
-
-            // execute_conditioning consome aproximadamente 50 ms.
-            vTaskDelay(pdMS_TO_TICKS(950));
-        }
-
-        s_sgp41_conditioned = conditioning_ok;
-        printf(" %s\n", conditioning_ok ? C_GRN "OK" C_RST
-                                        : C_YEL "com falhas (segue com retry)" C_RST);
+    /* Sem conditioning: ele so serve ao NOx, que nao e usado. */
+    if (sht_first_ok) {
+        s_comp_rh = h.humidity;
+        s_comp_t = h.temperature;
     }
 
     s_last_sgp_update_us = 0;
@@ -393,7 +408,6 @@ static bool gas_index_ready(void)
     if (!s_sgp41_ready || s_first_sgp_index_us == 0) return false;
     /* Conditioning com falha nao bloqueia para sempre: depois de 10
      * leituras boas consideramos o sensor operando. */
-    if (!s_sgp41_conditioned && s_sgp_ok_count < 10) return false;
     return (esp_timer_get_time() - s_first_sgp_index_us) >= (int64_t)GAS_INDEX_WARMUP_S * 1000000LL;
 }
 
@@ -436,36 +450,12 @@ static void execute_short_burst(int burst_index, int total_repeats, burst_hist_t
         const esp_err_t sht_ret = sht40_read_data(&sht);
         const esp_err_t as_ret = as7341_read_all_channels(&sp);
 
-        /*
-         * Os demais sensores continuam em 2 Hz.
-         * O SGP41/Gas Index e atualizado a cada ~1 s.
-         */
-        const int64_t now_us = esp_timer_get_time();
-        if (s_sgp41_ready &&
-            (s_last_sgp_update_us == 0 ||
-             (now_us - s_last_sgp_update_us) >= SGP_UPDATE_MIN_US)) {
-
-            /* Compensacao com os valores LOCAIS do SHT40 (sem offset):
-             * e o ar em volta do SGP41 que importa. */
-            const float comp_h = (sht_ret == ESP_OK) ? sht.humidity : 50.0f;
-            const float comp_t = (sht_ret == ESP_OK) ? sht.temperature
-                               : (dps_ret == ESP_OK) ? t_dps : 25.0f;
-
-            int32_t voc = s_last_voc_index;
-            int32_t nox = s_last_nox_index;
-
-            const esp_err_t sgp_err = sgp41_get_indices(comp_h, comp_t, &voc, &nox);
-
-            if (sgp_err == ESP_OK) {
-                s_last_voc_index = voc;
-                s_last_nox_index = nox;
-                s_last_sgp_update_us = now_us;
-                if (s_first_sgp_index_us == 0) s_first_sgp_index_us = now_us;
-                s_sgp_ok_count++;
-            } else {
-                ESP_LOGW(TAG, "SGP41 falhou; mantendo VOC=%" PRId32 " NOx=%" PRId32,
-                         s_last_voc_index, s_last_nox_index);
-            }
+        /* Compensacao do SGP41 (lida pela sgp_task a cada 10 s) */
+        if (sht_ret == ESP_OK) {
+            s_comp_rh = sht.humidity;
+            s_comp_t = sht.temperature;
+        } else if (dps_ret == ESP_OK) {
+            s_comp_t = t_dps;
         }
 
         risk_alert_sensor_gate_exit();
@@ -485,7 +475,7 @@ static void execute_short_burst(int burst_index, int total_repeats, burst_hist_t
         const bool sgp_fresh = (s_last_sgp_update_us != 0) &&
                                (esp_timer_get_time() - s_last_sgp_update_us) < SGP_STALE_US;
         b_voc[s]      = sgp_fresh ? (float)s_last_voc_index : INVALID_F;
-        b_nox[s]      = sgp_fresh ? (float)s_last_nox_index : INVALID_F;
+        b_nox[s]      = INVALID_F;   /* NOx descartado (modo baixo consumo) */
 
         const uint16_t spv[10] = {sp.f1, sp.f2, sp.f3, sp.f4, sp.f5, sp.f6, sp.f7, sp.f8, sp.clear, sp.nir};
         for (int c = 0; c < 10; ++c) {
@@ -495,14 +485,14 @@ static void execute_short_burst(int burst_index, int total_repeats, burst_hist_t
 
 #if TERM_PRINT_EACH_SAMPLE
         char a[12], b[12], c[12], d[12], e[12];
-        printf("  %02d | %5s | %5s | %5s | %7s | %7s | %4.1f | %3" PRId32 " | %3" PRId32 " | %5.0f %5.0f",
+        printf("  %02d | %5s | %5s | %5s | %7s | %7s | %4.1f | %3" PRId32 " | --- | %5.0f %5.0f",
                s + 1,
                fmt_val(a, sizeof a, b_temp[s], "%5.2f"),
                fmt_val(b, sizeof b, b_hum[s], "%5.1f"),
                fmt_val(c, sizeof c, b_temp_dps[s], "%5.2f"),
                fmt_val(d, sizeof d, is_valid(b_press[s]) ? b_press[s] / 100.0f : INVALID_F, "%7.2f"),
                fmt_val(e, sizeof e, b_lux[s], "%7.1f"),
-               current_db, s_last_voc_index, s_last_nox_index,
+               current_db, s_last_voc_index,
                is_valid(b_f[8][s]) ? b_f[8][s] : 0.0f,
                is_valid(b_f[9][s]) ? b_f[9][s] : 0.0f);
 #if TERM_PRINT_SPECTRAL_SAMPLE
@@ -588,7 +578,7 @@ static void evaluate_flags(const burst_hist_t *m, env_flags_t *f)
 
     /* Antes do aquecimento o indice vale 0/100 fixo e gerava falso alarme */
     f->voc_elevated = f->gas_ready && m->voc >= FLAG_VOC_ELEVATED_INDEX;
-    f->nox_elevated = f->gas_ready && m->nox >= FLAG_NOX_ELEVATED_INDEX;
+    f->nox_elevated = false;   /* NOx descartado (modo baixo consumo) */
 
     f->audio_risk = f->audio_valid && f->audio.risk_active;
 
@@ -640,11 +630,10 @@ static void print_burst_report(const burst_hist_t *m, const env_flags_t *f, int 
     if (f->gas_ready) {
         printf("  VOC Index    %6.0f      (100 = media 24 h)           alerta >= %.0f  %s\n",
                m->voc, FLAG_VOC_ELEVATED_INDEX, tag_ok(f->voc_elevated, true, "ELEVADO"));
-        printf("  NOx Index    %6.0f      (1 = linha de base)          alerta >= %.0f  %s\n",
-               m->nox, FLAG_NOX_ELEVATED_INDEX, tag_ok(f->nox_elevated, true, "ELEVADO"));
+        printf("  NOx Index       ---      " C_DIM "(desativado: SGP41 em baixo consumo)" C_RST "\n");
     } else {
-        printf("  VOC/NOx      %s / %s " C_YEL "(aquecendo/aprendendo, flags desativadas)" C_RST "\n",
-               fmt_val(v1, sizeof v1, m->voc, "%6.0f"), fmt_val(v2, sizeof v2, m->nox, "%.0f"));
+        printf("  VOC          %s " C_YEL "(aquecendo/aprendendo, flag desativada)" C_RST "\n",
+               fmt_val(v1, sizeof v1, m->voc, "%6.0f"));
     }
 
     printf("  Espectro     F1 %.0f  F2 %.0f  F3 %.0f  F4 %.0f  F5 %.0f  F6 %.0f  F7 %.0f  F8 %.0f\n"

@@ -21,7 +21,7 @@ esp_err_t sgp41_measure_raw(
     uint16_t *voc_raw,
     uint16_t *nox_raw);
 
-/* Chamar em cadencia de aproximadamente 1 Hz. */
+/* VOC+NOx, heater sempre ligado: so com GasIndexAlgorithm_SAMPLING_INTERVAL = 1 s. */
 esp_err_t sgp41_get_indices(
     float humidity_percent,
     float temperature_celsius,
@@ -29,5 +29,17 @@ esp_err_t sgp41_get_indices(
     int32_t *nox_index);
 
 esp_err_t sgp41_self_test(uint16_t *test_result);
+
+/* Desliga o heater (0x3615). */
+esp_err_t sgp41_turn_heater_off(void);
+
+/*
+ * VOC em modo de baixo consumo: chamar a cada GasIndexAlgorithm_SAMPLING_INTERVAL
+ * (10 s). Liga o heater por ~170 ms, mede e desliga. Bloqueia ~230 ms.
+ */
+esp_err_t sgp41_get_voc_index_low_power(
+    float humidity_percent,
+    float temperature_celsius,
+    int32_t *voc_index);
 
 #endif
