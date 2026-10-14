@@ -27,7 +27,6 @@ constexpr int kMelBins = 32;
 constexpr float kLowerHz = 80.0f;
 constexpr float kUpperHz = 7600.0f;
 constexpr float kLogFloor = 1.0e-6f;
-constexpr float kPi = 3.14159265358979323846f;
 
 constexpr size_t kTensorArenaBytes = 64U * 1024U;
 
@@ -46,7 +45,17 @@ constexpr const char *kModelName = "V6.1";
 #endif
 
 alignas(16) uint8_t s_tensor_arena[kTensorArenaBytes];
-float s_hann[kFrameLength];
+/*
+ * Log-mel em ponto fixo (o ESP32-C6 nao tem FPU; o FFT em float emulado
+ * levava ~750 ms por janela). Janela de Hann em Q15, twiddles em Q30 e FFT
+ * em int32: a amostra entra em Q4 (1/16 de LSB, |x| < 2^19) e cresce no
+ * maximo 2^9 nos 9 estagios, sem estourar 32 bits. Validado contra o log-mel
+ * em float do treino: erro max 0,033 em audio real (passo da entrada int8 da
+ * rede ~0,11). Simulacao bit-exata em ml/fx_logmel.py.
+ */
+int32_t s_hann_q15[kFrameLength];
+int32_t s_twiddle_re[kFftLength / 2];
+int32_t s_twiddle_im[kFftLength / 2];
 #if TINYML_FEATURE_MEAN_NORM
 float s_logmel[kFrames * kMelBins];   /* 6,3 KB: log-mel antes da normalizacao */
 #endif
@@ -63,8 +72,8 @@ struct MelTap {
 MelTap s_mel_taps[kSpectrumBins][2];
 int64_t s_last_feature_us = 0;
 int64_t s_last_invoke_us = 0;
-float s_fft_real[kFftLength];
-float s_fft_imag[kFftLength];
+int32_t s_fft_real[kFftLength];
+int32_t s_fft_imag[kFftLength];
 float s_probability_history[kHistorySize];
 
 const tflite::Model *s_model = nullptr;
@@ -87,7 +96,13 @@ void prepare_hann_window()
 {
     /* tf.signal.hann_window usa periodic=True por padrao. */
     for (int n = 0; n < kFrameLength; ++n) {
-        s_hann[n] = 0.5f - 0.5f * cosf((2.0f * kPi * n) / kFrameLength);
+        const double h = 0.5 - 0.5 * cos((2.0 * M_PI * n) / kFrameLength);
+        s_hann_q15[n] = static_cast<int32_t>(lround(h * 32768.0));
+    }
+    for (int k = 0; k < kFftLength / 2; ++k) {
+        const double a = -2.0 * M_PI * k / kFftLength;
+        s_twiddle_re[k] = static_cast<int32_t>(llround(cos(a) * 1073741824.0));
+        s_twiddle_im[k] = static_cast<int32_t>(llround(sin(a) * 1073741824.0));
     }
 }
 
@@ -117,7 +132,9 @@ void prepare_mel_filterbank()
                 / (edges[band + 2] - edges[band + 1]);
             const float weight = fmaxf(0.0f, fminf(lower, upper));
             if (weight > 0.0f && taps < 2) {
-                s_mel_taps[k][taps++] = {static_cast<int8_t>(band), weight};
+                /* 2^-38: potencia do FFT em (1/16 LSB)^2 -> escala do treino */
+                s_mel_taps[k][taps++] = {static_cast<int8_t>(band),
+                                         ldexpf(weight, -38)};
             }
         }
     }
@@ -133,8 +150,8 @@ void fft_512()
         j ^= bit;
 
         if (i < j) {
-            const float tmp_real = s_fft_real[i];
-            const float tmp_imag = s_fft_imag[i];
+            const int32_t tmp_real = s_fft_real[i];
+            const int32_t tmp_imag = s_fft_imag[i];
             s_fft_real[i] = s_fft_real[j];
             s_fft_imag[i] = s_fft_imag[j];
             s_fft_real[j] = tmp_real;
@@ -143,32 +160,28 @@ void fft_512()
     }
 
     for (unsigned length = 2; length <= kFftLength; length <<= 1) {
-        const float angle = -2.0f * kPi / static_cast<float>(length);
-        const float wlen_real = cosf(angle);
-        const float wlen_imag = sinf(angle);
+        const unsigned half = length / 2;
+        const unsigned tw_step = kFftLength / length;
 
         for (unsigned start = 0; start < kFftLength; start += length) {
-            float w_real = 1.0f;
-            float w_imag = 0.0f;
-
-            for (unsigned j = 0; j < length / 2; ++j) {
+            for (unsigned j = 0; j < half; ++j) {
                 const unsigned even = start + j;
-                const unsigned odd = even + length / 2;
-                const float odd_real = s_fft_real[odd] * w_real
-                    - s_fft_imag[odd] * w_imag;
-                const float odd_imag = s_fft_real[odd] * w_imag
-                    + s_fft_imag[odd] * w_real;
-                const float even_real = s_fft_real[even];
-                const float even_imag = s_fft_imag[even];
+                const unsigned odd = even + half;
+                const int32_t w_real = s_twiddle_re[j * tw_step];
+                const int32_t w_imag = s_twiddle_im[j * tw_step];
+                const int64_t o_re = s_fft_real[odd];
+                const int64_t o_im = s_fft_imag[odd];
+                const int32_t odd_real = static_cast<int32_t>(
+                    (o_re * w_real - o_im * w_imag + (1LL << 29)) >> 30);
+                const int32_t odd_imag = static_cast<int32_t>(
+                    (o_re * w_imag + o_im * w_real + (1LL << 29)) >> 30);
+                const int32_t even_real = s_fft_real[even];
+                const int32_t even_imag = s_fft_imag[even];
 
                 s_fft_real[even] = even_real + odd_real;
                 s_fft_imag[even] = even_imag + odd_imag;
                 s_fft_real[odd] = even_real - odd_real;
                 s_fft_imag[odd] = even_imag - odd_imag;
-
-                const float next_w_real = w_real * wlen_real - w_imag * wlen_imag;
-                w_imag = w_real * wlen_imag + w_imag * wlen_real;
-                w_real = next_w_real;
             }
         }
     }
@@ -197,18 +210,20 @@ void extract_logmel(const int16_t *pcm)
         const int offset = frame * kFrameStep;
 
         for (int i = 0; i < kFftLength; ++i) {
+            /* Q4: amostra * Hann(Q15) >> 11, arredondado */
             s_fft_real[i] = (i < kFrameLength)
-                ? (static_cast<float>(pcm[offset + i]) / 32768.0f) * s_hann[i]
-                : 0.0f;
-            s_fft_imag[i] = 0.0f;
+                ? ((static_cast<int32_t>(pcm[offset + i]) * s_hann_q15[i] + (1 << 10)) >> 11)
+                : 0;
+            s_fft_imag[i] = 0;
         }
 
         fft_512();
 
         float mel_energy[kMelBins] = {};
         for (int k = 0; k < kSpectrumBins; ++k) {
-            const float power = s_fft_real[k] * s_fft_real[k]
-                + s_fft_imag[k] * s_fft_imag[k];
+            const float re = static_cast<float>(s_fft_real[k]);
+            const float im = static_cast<float>(s_fft_imag[k]);
+            const float power = re * re + im * im;
 
             for (int t = 0; t < 2; ++t) {
                 const MelTap &tap = s_mel_taps[k][t];
