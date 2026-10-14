@@ -70,3 +70,36 @@ Alarmes simulados no mesmo CSV:
 - 3 votos piora a detecção (pede mais janelas altas); serve para reduzir alarme falso, que aqui foi zero.
 - **Mudança:** limiar 0,75 / 0,70, mantendo 2 votos em 4 (margem de 0,07 sobre o máximo da conversa).
 - Só 5 min de conversa: falta um teste longo de uso normal (TV, música, conversa) para confirmar os alarmes falsos.
+
+---
+
+## Teste 5: V8‑M com limiar 0,75 / 0,70 (14/10/2026, 00:01)
+
+- **Firmware:** igual ao teste 4, com limiar 0,75 / 0,70 e 2 votos em 4.
+- **Arquivos:** `ai_20261014_000131.csv` (303 inferências, ~5 min, 0 reinícios); log e gráficos em `logs/sessao_20261014_000131*` (fora do git).
+- **Cenário:**
+  - ~105–190 s: áudios de choro e grito em sequência;
+  - fora disso, ambiente normal;
+  - ~250–280 s: placa perto da boca, para testar os sensores.
+
+**Resultado:** **5 alarmes, um para cada áudio** (116, 138, 158, 176 e 182 s), e nenhum fora deles. Fora dos eventos, o maior p foi 0,69, por volta dos 266 s, com a boca perto do microfone.
+
+Simulação no mesmo CSV:
+
+| Opção | Alarmes | Observação |
+|---|---|---|
+| 0,75, 2 de 4 (gravado) | 5 | |
+| 0,70 ou 0,65, 2 de 4 | 5 | mesmos momentos, só 1 adianta 2 s; margem de 0,01 sobre o 0,69 |
+| + atalho: 1 janela com p ≥ 0,90 | 9 | adianta 1–5 s; parte eventos em dois alarmes, então precisa de tempo mínimo ligado |
+
+**Sensores no mesmo teste:** a placa perto da boca deu:
+- luz → 0;
+- temperatura +2 °C;
+- UR 91 %;
+- pressão +0,15 hPa;
+- VOC de 100 → 210.
+
+**Conclusões:**
+- O limiar 0,75 funciona. Baixar quase não acelera, porque quem limita a velocidade é a regra de 2 votos.
+- O atalho com p ≥ 0,90 é o melhor candidato para alarmes mais rápidos.
+- Falta um teste longo de uso normal, de 30–60 min, para confirmar os alarmes falsos.
