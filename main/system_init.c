@@ -7,6 +7,8 @@
 #include "openthread/instance.h"
 #include "openthread/logging.h"
 #include "openthread/tasklet.h"
+#include "openthread/thread.h"
+#include "openthread/link.h"
 #include "openthread/platform/radio.h"
 #include "esp_event.h"
 #include "esp_log.h"
@@ -58,6 +60,7 @@ static void openthread_state_changed_cb(otChangedFlags flags, void *ctx)
         ESP_LOGI("OT_STATE", "Mudança de estado Thread. Novo papel: %d", role);
         
         // Se conectou à rede com sucesso
+        /* Como SED o papel esperado e CHILD (MTD nao vira roteador nem lider). */
         if (role == OT_DEVICE_ROLE_CHILD || role == OT_DEVICE_ROLE_ROUTER || role == OT_DEVICE_ROLE_LEADER) {
             ESP_LOGI("OT_STATE", "Anexado à rede Thread! Iniciando MQTT...");
             
@@ -79,6 +82,33 @@ static void openthread_state_changed_cb(otChangedFlags flags, void *ctx)
 #ifndef OT_TX_POWER_DBM
 #define OT_TX_POWER_DBM 10
 #endif
+
+/*
+ * Sleepy End Device (SED): o receptor fica desligado e o EnvSens pergunta ao
+ * roteador pai se ha mensagens a cada OT_POLL_PERIOD_MS. Transmissoes (dados
+ * e alertas) saem na hora; so o que chega (PUBACK do MQTT, ping) espera o
+ * proximo poll. 1 s mantem o QoS 1 dentro do timeout de 5 s do MQTT.
+ * Precisa de um roteador/border router Thread ligado na tomada como pai.
+ */
+#ifndef OT_POLL_PERIOD_MS
+#define OT_POLL_PERIOD_MS 1000
+#endif
+
+static void configure_sleepy_end_device(otInstance *instance)
+{
+    otLinkModeConfig mode = {0};
+    mode.mRxOnWhenIdle = false;   /* radio dorme entre polls */
+    mode.mDeviceType = false;     /* MTD: nunca vira roteador */
+    mode.mNetworkData = false;    /* so os dados de rede estaveis */
+
+    const otError e1 = otLinkSetPollPeriod(instance, OT_POLL_PERIOD_MS);
+    const otError e2 = otThreadSetLinkMode(instance, mode);
+    if (e1 != OT_ERROR_NONE || e2 != OT_ERROR_NONE) {
+        ESP_LOGE("OT_INIT", "Falha configurando SED (poll %d, modo %d)", (int)e1, (int)e2);
+    } else {
+        ESP_LOGI("OT_INIT", "Thread como Sleepy End Device, poll a cada %d ms", OT_POLL_PERIOD_MS);
+    }
+}
 
 void ot_task_worker(void *aContext)
 {
@@ -163,6 +193,8 @@ void ot_task_worker(void *aContext)
             }
         }
     }
+
+    configure_sleepy_end_device(esp_openthread_get_instance());
 
     // If a valid dataset was acquired from any of the sources, start the network
     if (dataset_ready) {
