@@ -1,6 +1,8 @@
 # Registro dos testes da IA na placa
 
-Cada teste: data, firmware/modelo, cenário, CSV e conclusões. Os testes 1 e 2 (V6.1) estão resumidos em `docs/tcc-contexto.md` (seção 6).
+Cada teste: data, firmware/modelo, cenário, CSV e conclusões.
+
+> **Atenção:** nos testes 3 a 7, todos os eventos de risco foram **gravações tocadas pelo celular** perto da placa, não voz ao vivo. O alto-falante do celular corta os graves e muda o timbre. Falta testar grito, choro, fala alta e risada **ao vivo**, a 1–3 m da placa. Os testes 1 e 2 (V6.1) estão resumidos em `docs/tcc-contexto.md` (seção 6).
 
 ---
 
