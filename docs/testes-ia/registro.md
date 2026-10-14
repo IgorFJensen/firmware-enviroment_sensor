@@ -124,3 +124,40 @@ Simulação no mesmo CSV:
 **Conclusões:**
 - Sem alarme falso de áudio e sem flag falsa de VOC. O sistema está estável.
 - TEMP_ALTA e UMIDADE_ALTA continuam, porque o cômodo está quente e úmido e a temperatura ainda não foi calibrada. Falta um termômetro de referência para separar ambiente de autoaquecimento.
+
+---
+
+## Teste 7: firmware da revisão, silêncio + 3 áudios (14/10/2026, 00:40)
+
+- **Firmware:** com as correções da revisão (commit 5ab8e452). V8‑M, 0,75 / 0,70, 2 de 4.
+- **Arquivos:** `ai_20261014_004010.csv` (474 inferências, ~8 min, 0 reinícios); log e gráficos em `logs/sessao_20261014_004010*`.
+- **Cenário:** ~6 min de ambiente quieto, com a luz apagada e o ventilador lento sobre a placa, seguidos de áudios de risco entre ~380 e 450 s.
+
+**IA:**
+- **3 alarmes** (385, 428 e 443 s). O primeiro saiu 2 s depois da primeira janela alta (383 s).
+- Fora dos eventos, o maior p foi **0,22**.
+- O trecho de 404–420 s não alarmou: p ficou em 0,60–0,72, com uma única janela de 0,88 isolada.
+
+Comparação nas 4 sessões com o firmware 0,75:
+
+| Opção | Teste 4 (choro) | Teste 5 | Teste 6 (uso normal) | Teste 7 |
+|---|---|---|---|---|
+| 0,75, 2 de 4 (atual) | 10 | 5 | **0** | 3 |
+| 0,70, 2 de 4 | 14 | 5 | **1 falso** (67 s) | 4 |
+| 0,75 + atalho p ≥ 0,85 | 14 | 9 | **1 falso** (67 s) | 4 |
+| 3 de 4 ou 3 de 5 | menos | menos | 0 | 3, 1–3 s mais tarde |
+
+O alarme falso das duas alternativas viria do momento de 67 s do teste 6: p 0,79 / 0,74 com um pico de 92 dB e uma sombra na luz, alguém mexendo perto da placa.
+
+**Sensores:**
+- 948 amostras válidas;
+- VOC aprendeu até ~100 em 3 min e ficou estável;
+- T 28,6 °C (SHT40) / 28,2 °C (DPS368);
+- UR ~68 %;
+- pressão 1009,1 hPa: coerente com o 10º andar, ~3 hPa abaixo do Open-Meteo para o nível da região;
+- luz 1–3 lx (cômodo escuro).
+
+**Conclusões:**
+- Fica **0,75 com 2 de 4**: é a única opção sem alarme falso em todas as sessões.
+- Baixar para 0,70 ou usar um atalho com 0,85 pegaria o evento fraco, mas criaria o falso do teste 6.
+- Um atalho com **≥ 0,90** continua possível, porque nenhum trecho sem risco passou de 0,87.
