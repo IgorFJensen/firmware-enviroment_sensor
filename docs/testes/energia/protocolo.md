@@ -1,6 +1,7 @@
 # Teste de consumo com o PPK2 (sem rede)
 
-Criado em 15/10/2026. Firmware com `APP_POWER_TEST 1` (`main/power_test.h`).
+Criado em 15/10/2026. Firmware com `APP_POWER_TEST 1` (`main/power_test.h`; o padrão é 0, ligue só para este teste).
+Para medir o produto em uso real, use `APP_POWER_TEST 0` e `APP_MODE_PRODUTO`. Os CSVs vão em `dados/energia/` (fora do git).
 
 ## O que o firmware faz
 

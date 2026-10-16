@@ -48,7 +48,7 @@ Cada teste: data, firmware/modelo, cenário, CSV e conclusões.
 ## Teste 4: V8‑M na placa, conversa e choro/grito (13/10/2026, 23:46)
 
 - **Firmware:** fases A–D, V8‑M int8 (29 216 bytes), inferência a cada 1 s (~285 ms: log-mel 131 + rede 151), limiar 0,85 / 0,80, 2 votos em 4. USB no PC (sem light sleep).
-- **Arquivos:** `ai_20261013_234654.csv` (574 inferências, 575 s, 0 reinícios); log completo e gráficos em `logs/sessao_20261013_234654*` (fora do git).
+- **Arquivos:** `ai_20261013_234654.csv` (574 inferências, 575 s, 0 reinícios); log completo e gráficos em `dados/logs/sessao_20261013_234654*` (fora do git).
 - **Cenário:** 0–300 s conversa normal do Igor; 300–575 s áudios de choro e grito tocados em sequência perto da placa.
 
 | Trecho | Janelas | p mediana | p90 | p máx | p ≥ 0,7 | p ≥ 0,85 | dB mediana |
@@ -78,7 +78,7 @@ Alarmes simulados no mesmo CSV:
 ## Teste 5: V8‑M com limiar 0,75 / 0,70 (14/10/2026, 00:01)
 
 - **Firmware:** igual ao teste 4, com limiar 0,75 / 0,70 e 2 votos em 4.
-- **Arquivos:** `ai_20261014_000131.csv` (303 inferências, ~5 min, 0 reinícios); log e gráficos em `logs/sessao_20261014_000131*` (fora do git).
+- **Arquivos:** `ai_20261014_000131.csv` (303 inferências, ~5 min, 0 reinícios); log e gráficos em `dados/logs/sessao_20261014_000131*` (fora do git).
 - **Cenário:**
   - ~105–190 s: áudios de choro e grito em sequência;
   - fora disso, ambiente normal;
@@ -111,7 +111,7 @@ Simulação no mesmo CSV:
 ## Teste 6: rodada de medições, ~18 min (14/10/2026, 00:16)
 
 - **Firmware:** igual ao teste 5 (V8‑M, 0,75 / 0,70, 2 de 4), antes das correções da revisão (commit 5ab8e452).
-- **Arquivos:** `ai_20261014_001609.csv` (até 959 s; a sessão completa tem 1 062 inferências, ~18 min); log e gráficos em `logs/sessao_20261014_001609*`.
+- **Arquivos:** `ai_20261014_001609.csv` (até 959 s; a sessão completa tem 1 062 inferências, ~18 min); log e gráficos em `dados/logs/sessao_20261014_001609*`.
 - **Cenário:** rodada de medições do Igor, sem áudios de risco tocados de propósito. A luz do cômodo foi apagada por volta dos 4 min.
 
 **IA:** **0 alarmes em 16 min.** p ≥ 0,75 em só 2 janelas isoladas (máximo 0,867). A regra de 2 votos em 4 segurou as duas.
@@ -132,7 +132,7 @@ Simulação no mesmo CSV:
 ## Teste 7: firmware da revisão, silêncio + 3 áudios (14/10/2026, 00:40)
 
 - **Firmware:** com as correções da revisão (commit 5ab8e452). V8‑M, 0,75 / 0,70, 2 de 4.
-- **Arquivos:** `ai_20261014_004010.csv` (474 inferências, ~8 min, 0 reinícios); log e gráficos em `logs/sessao_20261014_004010*`.
+- **Arquivos:** `ai_20261014_004010.csv` (474 inferências, ~8 min, 0 reinícios); log e gráficos em `dados/logs/sessao_20261014_004010*`.
 - **Cenário:** ~6 min de ambiente quieto, com a luz apagada e o ventilador lento sobre a placa, seguidos de áudios de risco entre ~380 e 450 s.
 
 **IA:**

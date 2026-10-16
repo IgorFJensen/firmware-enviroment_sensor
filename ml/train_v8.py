@@ -2,7 +2,7 @@
 """
 train_v8.py - IA de audio V8 (risco vs nao-risco) para o EnvSens.
 
-Diagnostico do teste 3 (docs/testes-ia/registro.md): a V7 reage a choro e grito,
+Diagnostico do teste 3 (docs/testes/ia/registro.md): a V7 reage a choro e grito,
 mas com pouca confianca, porque os positivos do treino eram so FRASES atuadas
 (CREMA-D, em ingles). O que muda na V8:
 
@@ -52,7 +52,7 @@ DEFAULTS = {
     "emouerj": HOME / "data/emouerj/emoUERJ",
     "asvp": HOME / "data/asvp/ASVP-ESD_UPDATE/Audio",
     "fsd50k": HOME / "data/fsd50k",
-    "recordings": Path("recordings"),
+    "recordings": Path("dados/recordings"),
 }
 PERIOD_S = 1.0                       # inferencia a cada 1 s no firmware
 RULES = ((2, 3), (3, 5), (2, 4))     # (votos para ligar, historico)

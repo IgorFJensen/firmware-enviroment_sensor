@@ -1,0 +1,725 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>body{margin:0}img{max-width:100%}[hidden]{display:none!important}</style>
+<title>Guia do EnvSens</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;700;800&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+/* Layout: coluna de leitura de ~68ch com figuras que podem passar da largura do texto; ficha técnica de projeto de placa. */
+:root {
+  --bg: #f6f7f5;
+  --paper: #ffffff;
+  --fg: #16201d;
+  --muted: #56625e;
+  --line: #d5dbd8;
+  --accent: #0b6b62;      /* verde de placa: identidade, modo produto */
+  --accent-soft: #dcefeb;
+  --hot: #b35c05;         /* microfone ligado / corrente alta */
+  --hot-soft: #f8e6d2;
+  --risk: #b3261e;        /* estado de risco */
+  --code-bg: #eef1ef;
+  --f-display: "Archivo", "Helvetica Neue", Arial, sans-serif;
+  --f-body: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
+  --f-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+  --s-1: 0.8125rem; --s0: 1rem; --s1: 1.25rem; --s2: 1.6rem; --s3: 2.3rem;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #111715; --paper: #18201d; --fg: #e6ece9; --muted: #a3b0ab; --line: #2f3a36;
+    --accent: #4fc3b4; --accent-soft: #163a35; --hot: #f0a34a; --hot-soft: #3d2a14;
+    --risk: #ff8a80; --code-bg: #1f2925; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #111715; --paper: #18201d; --fg: #e6ece9; --muted: #a3b0ab; --line: #2f3a36;
+  --accent: #4fc3b4; --accent-soft: #163a35; --hot: #f0a34a; --hot-soft: #3d2a14;
+  --risk: #ff8a80; --code-bg: #1f2925; color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  background: var(--bg); color: var(--fg);
+  font-family: var(--f-body); font-size: var(--s0); line-height: 1.6;
+}
+.wrap {
+  max-width: 1000px; margin: 0 auto;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 40px 72px;
+}
+.prose { max-width: 68ch; }
+header.top { display: grid; gap: 10px; padding-bottom: 28px; border-bottom: 2px solid var(--fg); margin-bottom: 8px; }
+.eyebrow { font-family: var(--f-mono); font-size: var(--s-1); letter-spacing: 0.08em; text-transform: uppercase; color: var(--accent); }
+h1, h2, h3 { font-family: var(--f-display); text-wrap: balance; line-height: 1.15; margin: 0; }
+h1 { font-size: var(--s3); font-weight: 800; letter-spacing: -0.01em; }
+h2 { font-size: var(--s2); font-weight: 700; margin-top: 56px; margin-bottom: 12px; }
+h3 { font-size: var(--s1); font-weight: 700; margin-top: 28px; margin-bottom: 6px; }
+p { margin: 0 0 14px; }
+.lede { font-size: 1.125rem; color: var(--muted); max-width: 64ch; margin: 0; }
+.meta { font-family: var(--f-mono); font-size: var(--s-1); color: var(--muted); }
+nav.toc { margin: 22px 0 0; display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 0.9375rem; }
+nav.toc a { color: var(--fg); text-decoration: none; border-bottom: 1px solid var(--line); }
+nav.toc a:hover, nav.toc a:focus-visible { border-bottom-color: var(--accent); color: var(--accent); outline: none; }
+a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+code, .mono { font-family: var(--f-mono); font-size: 0.875em; }
+code { background: var(--code-bg); padding: 1px 5px; border-radius: 3px; }
+pre { background: var(--code-bg); padding: 14px 16px; border-radius: 4px; overflow-x: auto; font-family: var(--f-mono); font-size: 0.875rem; line-height: 1.55; margin: 0 0 16px; }
+pre code { background: none; padding: 0; }
+figure { margin: 22px 0 26px; background: var(--paper); border: 1px solid var(--line); padding: 18px 18px 12px; }
+figure .scroll { overflow-x: auto; }
+figure svg { display: block; max-width: 100%; height: auto; margin: 0 auto; color: var(--fg); font-family: var(--f-body); }
+figcaption { font-size: 0.875rem; color: var(--muted); margin-top: 10px; max-width: 80ch; }
+figcaption b { color: var(--fg); font-weight: 600; }
+.modes { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; margin: 18px 0 8px; }
+.mode { background: var(--paper); border: 1px solid var(--line); border-top: 4px solid var(--hot); padding: 16px 18px; min-width: 0; }
+.mode.prod { border-top-color: var(--accent); }
+.mode h3 { margin-top: 0; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.mode .num { font-family: var(--f-mono); font-size: var(--s-1); color: var(--muted); font-weight: 500; }
+.mode ul { margin: 8px 0 0; padding-left: 18px; }
+.mode li { margin-bottom: 4px; }
+.mode .ma { font-family: var(--f-mono); font-weight: 500; }
+.tbl { overflow-x: auto; margin: 14px 0 20px; }
+table { border-collapse: collapse; width: 100%; font-size: 0.9375rem; background: var(--paper); }
+th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-family: var(--f-display); font-weight: 700; font-size: 0.875rem; letter-spacing: 0.02em; border-bottom: 2px solid var(--fg); }
+td.n { font-family: var(--f-mono); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.callout { border-left: 3px solid var(--accent); background: var(--accent-soft); padding: 12px 16px; margin: 18px 0; max-width: 72ch; }
+.callout.hot { border-left-color: var(--hot); background: var(--hot-soft); }
+.callout p:last-child { margin-bottom: 0; }
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 10px 0 16px; max-width: 72ch; }
+.kv dt { font-family: var(--f-mono); font-size: 0.875rem; color: var(--accent); }
+.kv dd { margin: 0; min-width: 0; }
+footer { margin-top: 64px; padding-top: 16px; border-top: 1px solid var(--line); color: var(--muted); font-size: 0.875rem; }
+@media (max-width: 520px) {
+  .kv { grid-template-columns: 1fr; gap: 2px 0; }
+  .kv dd { margin-bottom: 8px; }
+  h2 { margin-top: 44px; }
+}
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style>
+</head>
+<body>
+
+<div class="wrap">
+<header class="top">
+  <div class="eyebrow">EnvSens · firmware ESP32‑C6 · estado de 15/10/2026</div>
+  <h1>Guia do EnvSens</h1>
+  <p class="lede">Como o dispositivo funciona hoje: o hardware, as tarefas do firmware, a IA de voz, os dois modos de operação (coleta e produto), os ciclos de escuta e o consumo medido com o Power Profiler Kit II.</p>
+  <nav class="toc" aria-label="Seções">
+    <a href="#visao">Visão geral</a>
+    <a href="#firmware">Firmware</a>
+    <a href="#modos">Os dois modos</a>
+    <a href="#ia">Como a IA decide</a>
+    <a href="#memoria">Memória</a>
+    <a href="#ciclos">Escuta em ciclos</a>
+    <a href="#sensores">Sensores e lote</a>
+    <a href="#energia">Energia</a>
+    <a href="#radio">Rádio e sono</a>
+    <a href="#uso">Como usar</a>
+    <a href="#limites">Limites</a>
+  </nav>
+</header>
+
+<!-- ========================================================== -->
+<section id="visao">
+<h2>Visão geral</h2>
+<div class="prose">
+<p>O EnvSens monitora um cômodo da casa. Ele mede temperatura, umidade, pressão, qualidade do ar (VOC), luz e espectro, e confere esses valores contra a ABNT NBR 17037:2023. Ao mesmo tempo, uma IA embarcada escuta o microfone e detecta <b>situações de risco pela voz</b>, como grito e choro. O áudio nunca sai do aparelho: só a probabilidade e o estado de risco são enviados.</p>
+<p>São duas placas empilhadas. A principal tem o ESP32‑C6, a alimentação e o rádio. A de sensores encaixa por cima e fica <b>sempre alimentada</b> pelo GPIO19.</p>
+</div>
+
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 900 360" role="img" aria-label="Diagrama do hardware: bateria alimenta o ESP32-C6 pelo IP5306 e LDO; o ESP liga a placa de sensores pelo GPIO19 e conversa com ela por I2C e I2S; pelo rádio Thread, os dados chegam ao border router, ao broker MQTT e ao Node-RED.">
+  <defs>
+    <marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
+    <marker id="a1g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker>
+  </defs>
+  <g font-size="13" fill="none" stroke="currentColor" stroke-width="1.5">
+    <!-- alimentação -->
+    <rect x="20" y="20" width="140" height="54" rx="3"/>
+    <rect x="215" y="20" width="170" height="54" rx="3"/>
+    <rect x="440" y="20" width="120" height="54" rx="3"/>
+    <line x1="160" y1="47" x2="213" y2="47" marker-end="url(#a1)"/>
+    <line x1="385" y1="47" x2="438" y2="47" marker-end="url(#a1)"/>
+    <line x1="500" y1="74" x2="500" y2="118" marker-end="url(#a1)"/>
+    <!-- ESP -->
+    <rect x="400" y="120" width="200" height="120" rx="3" stroke="var(--accent)" stroke-width="2.2"/>
+    <!-- placa de sensores -->
+    <rect x="20" y="110" width="300" height="230" rx="3" stroke-dasharray="5 4"/>
+    <line x1="398" y1="150" x2="322" y2="150" marker-end="url(#a1)"/>
+    <line x1="398" y1="185" x2="322" y2="185" marker-end="url(#a1)" marker-start="url(#a1)"/>
+    <line x1="398" y1="220" x2="322" y2="220" marker-end="url(#a1)" marker-start="url(#a1)"/>
+    <!-- rede -->
+    <rect x="680" y="120" width="200" height="46" rx="3"/>
+    <rect x="680" y="200" width="200" height="46" rx="3"/>
+    <rect x="680" y="280" width="200" height="46" rx="3"/>
+    <line x1="602" y1="160" x2="678" y2="143" stroke="var(--accent)" stroke-dasharray="4 3" marker-end="url(#a1g)"/>
+    <line x1="780" y1="166" x2="780" y2="198" marker-end="url(#a1)"/>
+    <line x1="780" y1="246" x2="780" y2="278" marker-end="url(#a1)"/>
+    <!-- LED e USB -->
+    <rect x="400" y="290" width="92" height="40" rx="3"/>
+    <rect x="508" y="290" width="92" height="40" rx="3"/>
+    <line x1="446" y1="240" x2="446" y2="288" marker-end="url(#a1)"/>
+    <line x1="554" y1="240" x2="554" y2="288" marker-end="url(#a1)" marker-start="url(#a1)"/>
+  </g>
+  <g font-size="13" fill="currentColor">
+    <text x="90" y="44" text-anchor="middle" font-weight="600">Bateria Li‑Po</text>
+    <text x="90" y="62" text-anchor="middle" fill="var(--muted)">3,7 V · 3000 mAh</text>
+    <text x="300" y="44" text-anchor="middle" font-weight="600">IP5306 + diodos</text>
+    <text x="300" y="62" text-anchor="middle" fill="var(--muted)">carga, boost, D7 direto</text>
+    <text x="500" y="44" text-anchor="middle" font-weight="600">LDO 3,3 V</text>
+    <text x="500" y="62" text-anchor="middle" fill="var(--muted)">SPX3819</text>
+    <text x="500" y="150" text-anchor="middle" font-weight="700" font-size="15">ESP32‑C6</text>
+    <text x="500" y="172" text-anchor="middle" fill="var(--muted)">RISC‑V 160 MHz, sem FPU</text>
+    <text x="500" y="192" text-anchor="middle" fill="var(--muted)">IA de voz + firmware</text>
+    <text x="500" y="212" text-anchor="middle" fill="var(--muted)">rádio 802.15.4</text>
+    <text x="36" y="134" font-weight="700">Placa de sensores</text>
+    <text x="36" y="152" fill="var(--muted)" font-size="12">sempre ligada</text>
+    <text x="36" y="182">SHT40 · temperatura e umidade</text>
+    <text x="36" y="204">DPS368 · pressão</text>
+    <text x="36" y="226">SGP41 · qualidade do ar (VOC)</text>
+    <text x="36" y="248">VEML7700 · luz (lux)</text>
+    <text x="36" y="270">AS7341 · espectro F1–F8, NIR</text>
+    <text x="36" y="292">ICS‑43434 · microfone</text>
+    <text x="36" y="322" fill="var(--muted)" font-size="12">chave TPS22918</text>
+    <text x="360" y="143" text-anchor="middle" font-size="12">GPIO19</text>
+    <text x="360" y="178" text-anchor="middle" font-size="12">I2C</text>
+    <text x="360" y="213" text-anchor="middle" font-size="12">I2S</text>
+    <text x="640" y="136" text-anchor="middle" font-size="12" fill="var(--accent)">Thread</text>
+    <text x="780" y="148" text-anchor="middle" font-weight="600">Border router Thread</text>
+    <text x="780" y="228" text-anchor="middle" font-weight="600">Broker MQTT</text>
+    <text x="790" y="190" font-size="12" fill="var(--muted)">IPv6</text>
+    <text x="790" y="270" font-size="12" fill="var(--muted)">sensors/data, sensors/alert</text>
+    <text x="780" y="308" text-anchor="middle" font-weight="600">Node‑RED / painel</text>
+    <text x="446" y="315" text-anchor="middle">LED risco</text>
+    <text x="554" y="315" text-anchor="middle">USB‑C</text>
+    <text x="456" y="268" font-size="12" fill="var(--muted)">GPIO15</text>
+    <text x="564" y="268" font-size="12" fill="var(--muted)">serial</text>
+  </g>
+</svg>
+</div>
+<figcaption><b>O caminho dos dados e da energia.</b> O ESP32‑C6 lê os sensores por I2C e o microfone por I2S. Pelo rádio Thread, as medições e os alertas chegam ao broker MQTT através de um border router. O GPIO19 mantém a placa de sensores sempre ligada, e o firmware nunca o desliga.</figcaption>
+</figure>
+</section>
+
+<!-- ========================================================== -->
+<section id="firmware">
+<h2>As tarefas do firmware</h2>
+<div class="prose">
+<p>O firmware roda sobre o FreeRTOS em várias tarefas independentes. As do áudio são as mais importantes: uma <b>captura</b> o som em blocos de 32 ms e outra <b>roda a IA</b> sobre janelas de 1 s. Em paralelo, a tarefa de <b>sensores</b> faz as leituras, e uma tarefa própria do <b>SGP41</b> mede o VOC a cada 10 s, sempre.</p>
+</div>
+
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 920 330" role="img" aria-label="Fluxo do firmware: o microfone alimenta a captura, que mede o nível e monta janelas de 1 segundo para a IA; a votação liga o LED e a tarefa de alerta; a escuta em ciclos liga e desliga o microfone; a tarefa de sensores e a do SGP41 produzem as leituras, que vão para o terminal e o MQTT.">
+  <defs>
+    <marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
+    <marker id="a2h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="var(--hot)"/></marker>
+  </defs>
+  <g fill="currentColor" font-size="12">
+    <text x="10" y="18" font-family="var(--f-mono)" fill="var(--muted)" letter-spacing="1">ÁUDIO</text>
+    <text x="10" y="236" font-family="var(--f-mono)" fill="var(--muted)" letter-spacing="1">SENSORES</text>
+  </g>
+  <line x1="10" y1="214" x2="910" y2="214" stroke="var(--line)" stroke-width="1"/>
+  <g fill="none" stroke="currentColor" stroke-width="1.5">
+    <rect x="10" y="90" width="110" height="50" rx="3"/>
+    <rect x="160" y="90" width="140" height="50" rx="3"/>
+    <rect x="340" y="90" width="120" height="50" rx="3"/>
+    <rect x="500" y="90" width="150" height="50" rx="3" stroke="var(--accent)" stroke-width="2"/>
+    <rect x="690" y="90" width="100" height="50" rx="3"/>
+    <rect x="820" y="62" width="90" height="40" rx="3"/>
+    <rect x="820" y="130" width="90" height="40" rx="3"/>
+    <rect x="160" y="26" width="300" height="40" rx="3" stroke="var(--hot)"/>
+    <line x1="120" y1="115" x2="158" y2="115" marker-end="url(#a2)"/>
+    <line x1="300" y1="115" x2="338" y2="115" marker-end="url(#a2)"/>
+    <line x1="460" y1="115" x2="498" y2="115" marker-end="url(#a2)"/>
+    <line x1="650" y1="115" x2="688" y2="115" marker-end="url(#a2)"/>
+    <line x1="790" y1="108" x2="818" y2="86" marker-end="url(#a2)"/>
+    <line x1="790" y1="122" x2="818" y2="146" marker-end="url(#a2)"/>
+    <line x1="230" y1="88" x2="230" y2="68" marker-end="url(#a2)"/>
+    <path d="M160,46 H65 V88" stroke="var(--hot)" marker-end="url(#a2h)"/>
+    <!-- sensores -->
+    <rect x="10" y="250" width="150" height="56" rx="3"/>
+    <rect x="200" y="250" width="200" height="56" rx="3"/>
+    <rect x="440" y="250" width="150" height="56" rx="3"/>
+    <rect x="630" y="250" width="160" height="56" rx="3"/>
+    <line x1="160" y1="278" x2="198" y2="278" marker-end="url(#a2)"/>
+    <line x1="400" y1="278" x2="438" y2="278" marker-end="url(#a2)"/>
+    <line x1="590" y1="278" x2="628" y2="278" marker-end="url(#a2)"/>
+    <path d="M865,172 V278 H792" marker-end="url(#a2)" stroke-dasharray="4 3"/>
+  </g>
+  <g fill="currentColor" font-size="13" text-anchor="middle">
+    <text x="65" y="112" font-weight="600">Microfone</text>
+    <text x="65" y="128" fill="var(--muted)" font-size="12">16 kHz</text>
+    <text x="230" y="112" font-weight="600">Captura I2S</text>
+    <text x="230" y="128" fill="var(--muted)" font-size="12">blocos de 32 ms</text>
+    <text x="400" y="112" font-weight="600">Janela 1 s</text>
+    <text x="400" y="128" fill="var(--muted)" font-size="12">16 000 amostras</text>
+    <text x="575" y="112" font-weight="600">IA (V8‑M)</text>
+    <text x="575" y="128" fill="var(--muted)" font-size="12">log‑mel + rede, 280 ms</text>
+    <text x="740" y="112" font-weight="600">Votação</text>
+    <text x="740" y="128" fill="var(--muted)" font-size="12">2 de 4</text>
+    <text x="865" y="87" font-weight="600">LED</text>
+    <text x="865" y="148" font-weight="600">Alerta</text>
+    <text x="865" y="163" fill="var(--muted)" font-size="11">fila + MQTT</text>
+    <text x="310" y="44" font-weight="600" fill="var(--hot)">Escuta em ciclos</text>
+    <text x="310" y="59" fill="var(--muted)" font-size="12">nível dB de cada bloco → decide</text>
+    <text x="112" y="40" font-size="11" fill="var(--hot)">liga / desliga</text>
+    <text x="245" y="82" font-size="11" text-anchor="start" fill="var(--muted)">dB</text>
+    <text x="85" y="273" font-weight="600">SGP41 (VOC)</text>
+    <text x="85" y="290" fill="var(--muted)" font-size="12">a cada 10 s, sempre</text>
+    <text x="300" y="273" font-weight="600">Tarefa de sensores</text>
+    <text x="300" y="290" fill="var(--muted)" font-size="12">SHT40, DPS368, VEML, AS7341</text>
+    <text x="515" y="273" font-weight="600">Flags NBR 17037</text>
+    <text x="515" y="290" fill="var(--muted)" font-size="12">T, UR, VOC, escuro</text>
+    <text x="710" y="273" font-weight="600">Terminal + MQTT</text>
+    <text x="710" y="290" fill="var(--muted)" font-size="12">sensors/data</text>
+    <text x="872" y="232" font-size="11" text-anchor="start" fill="var(--muted)">pausa</text>
+  </g>
+</svg>
+</div>
+<figcaption><b>Quem faz o quê.</b> A captura mede o nível sonoro de cada bloco. Com ele, a escuta em ciclos decide se o microfone fica ligado (só no modo produto). Cada janela de 1 s passa pela IA, e a votação acende o LED e manda o alerta. Durante um envio, o áudio e as leituras de sensor pausam para o pico do rádio não somar com o da IA.</figcaption>
+</figure>
+</section>
+
+<!-- ========================================================== -->
+<section id="modos">
+<h2>Os dois modos</h2>
+<div class="prose">
+<p>O modo se escolhe no topo do <code>main/main.c</code>. É o mesmo hardware e a mesma IA: o que muda é <b>com que frequência</b> cada parte trabalha e <b>o que sai pelo serial</b>.</p>
+</div>
+
+<div class="modes">
+  <div class="mode">
+    <h3>Coleta <span class="num">APP_MODE 1</span></h3>
+    <p>Para gerar dados e testar com o PC ligado.</p>
+    <ul>
+      <li>Sensores <b>sem parar</b>: bursts de 10 s a 2 Hz, emendados.</li>
+      <li>IA ouvindo <b>direto</b>: uma inferência por segundo.</li>
+      <li>Serial completo: tabelas com F1–F8 em cada amostra, linhas <code>AI,</code> e gravação de áudio pelo USB.</li>
+      <li>Com Thread: um envio MQTT a cada burst.</li>
+      <li>Consumo: <span class="ma">~24,8 mA</span> o tempo todo.</li>
+    </ul>
+  </div>
+  <div class="mode prod">
+    <h3>Produto <span class="num">APP_MODE 2</span></h3>
+    <p>Para funcionar na bateria.</p>
+    <ul>
+      <li>Sensores: <b>5 amostras a cada 2 min</b>, guardadas e enviadas <b>em lote a cada 10 min</b>.</li>
+      <li>IA com <b>escuta em ciclos</b>: em silêncio o microfone dorme 3 s e ouve ~1,25 s.</li>
+      <li>Com som, escuta contínua; volta a dormir 30 s depois da última voz.</li>
+      <li>Serial: tabelas, <code>AI,</code> e <code>LVL,</code> (decisão da escuta).</li>
+      <li>Consumo: <span class="ma">6,7 mA</span> em silêncio, <span class="ma">~24,8 mA</span> com voz.</li>
+    </ul>
+  </div>
+</div>
+
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 900 290" role="img" aria-label="Linha do tempo de 60 segundos em silêncio. No modo coleta o microfone e a IA ficam ligados o tempo todo e os sensores leem sem parar. No modo produto o microfone liga 1,3 segundo a cada 4,25, a IA não roda e os sensores ficam parados, com só o SGP41 a cada 10 segundos.">
+  <g font-size="12" fill="currentColor">
+    <text x="0" y="22" font-family="var(--f-mono)" letter-spacing="1" fill="var(--hot)">COLETA</text>
+    <text x="0" y="160" font-family="var(--f-mono)" letter-spacing="1" fill="var(--accent)">PRODUTO · SILÊNCIO</text>
+    <text x="0" y="52">Microfone</text><text x="0" y="82">IA</text><text x="0" y="112">Sensores</text>
+    <text x="0" y="190">Microfone</text><text x="0" y="220">IA</text><text x="0" y="250">Sensores</text>
+  </g>
+  <!-- escala: 0..60 s em x 120..840 => 12 px/s -->
+  <g>
+    <rect x="120" y="40" width="720" height="16" fill="var(--hot)"/>
+    <rect x="120" y="100" width="720" height="16" fill="currentColor" opacity="0.55"/>
+  </g>
+  <g fill="var(--hot)">
+    <!-- inferências a cada 1 s (0,28 s cada => 3,4 px) -->
+    <rect x="120" y="70" width="3.4" height="16"/><rect x="132" y="70" width="3.4" height="16"/><rect x="144" y="70" width="3.4" height="16"/><rect x="156" y="70" width="3.4" height="16"/><rect x="168" y="70" width="3.4" height="16"/><rect x="180" y="70" width="3.4" height="16"/><rect x="192" y="70" width="3.4" height="16"/><rect x="204" y="70" width="3.4" height="16"/><rect x="216" y="70" width="3.4" height="16"/><rect x="228" y="70" width="3.4" height="16"/>
+    <rect x="240" y="70" width="3.4" height="16"/><rect x="252" y="70" width="3.4" height="16"/><rect x="264" y="70" width="3.4" height="16"/><rect x="276" y="70" width="3.4" height="16"/><rect x="288" y="70" width="3.4" height="16"/><rect x="300" y="70" width="3.4" height="16"/><rect x="312" y="70" width="3.4" height="16"/><rect x="324" y="70" width="3.4" height="16"/><rect x="336" y="70" width="3.4" height="16"/><rect x="348" y="70" width="3.4" height="16"/>
+    <rect x="360" y="70" width="3.4" height="16"/><rect x="372" y="70" width="3.4" height="16"/><rect x="384" y="70" width="3.4" height="16"/><rect x="396" y="70" width="3.4" height="16"/><rect x="408" y="70" width="3.4" height="16"/><rect x="420" y="70" width="3.4" height="16"/><rect x="432" y="70" width="3.4" height="16"/><rect x="444" y="70" width="3.4" height="16"/><rect x="456" y="70" width="3.4" height="16"/><rect x="468" y="70" width="3.4" height="16"/>
+    <rect x="480" y="70" width="3.4" height="16"/><rect x="492" y="70" width="3.4" height="16"/><rect x="504" y="70" width="3.4" height="16"/><rect x="516" y="70" width="3.4" height="16"/><rect x="528" y="70" width="3.4" height="16"/><rect x="540" y="70" width="3.4" height="16"/><rect x="552" y="70" width="3.4" height="16"/><rect x="564" y="70" width="3.4" height="16"/><rect x="576" y="70" width="3.4" height="16"/><rect x="588" y="70" width="3.4" height="16"/>
+    <rect x="600" y="70" width="3.4" height="16"/><rect x="612" y="70" width="3.4" height="16"/><rect x="624" y="70" width="3.4" height="16"/><rect x="636" y="70" width="3.4" height="16"/><rect x="648" y="70" width="3.4" height="16"/><rect x="660" y="70" width="3.4" height="16"/><rect x="672" y="70" width="3.4" height="16"/><rect x="684" y="70" width="3.4" height="16"/><rect x="696" y="70" width="3.4" height="16"/><rect x="708" y="70" width="3.4" height="16"/>
+    <rect x="720" y="70" width="3.4" height="16"/><rect x="732" y="70" width="3.4" height="16"/><rect x="744" y="70" width="3.4" height="16"/><rect x="756" y="70" width="3.4" height="16"/><rect x="768" y="70" width="3.4" height="16"/><rect x="780" y="70" width="3.4" height="16"/><rect x="792" y="70" width="3.4" height="16"/><rect x="804" y="70" width="3.4" height="16"/><rect x="816" y="70" width="3.4" height="16"/><rect x="828" y="70" width="3.4" height="16"/>
+  </g>
+  <!-- produto: mic 1,28 s (15,4 px) a cada 4,25 s (51 px) -->
+  <g fill="var(--accent)">
+    <rect x="120" y="178" width="15.4" height="16"/><rect x="171" y="178" width="15.4" height="16"/><rect x="222" y="178" width="15.4" height="16"/><rect x="273" y="178" width="15.4" height="16"/><rect x="324" y="178" width="15.4" height="16"/><rect x="375" y="178" width="15.4" height="16"/><rect x="426" y="178" width="15.4" height="16"/><rect x="477" y="178" width="15.4" height="16"/><rect x="528" y="178" width="15.4" height="16"/><rect x="579" y="178" width="15.4" height="16"/><rect x="630" y="178" width="15.4" height="16"/><rect x="681" y="178" width="15.4" height="16"/><rect x="732" y="178" width="15.4" height="16"/><rect x="783" y="178" width="15.4" height="16"/><rect x="834" y="178" width="6" height="16"/>
+  </g>
+  <g fill="currentColor" opacity="0.55">
+    <!-- SGP41 a cada 10 s (0,17 s => 2 px) -->
+    <rect x="120" y="238" width="2.5" height="16"/><rect x="240" y="238" width="2.5" height="16"/><rect x="360" y="238" width="2.5" height="16"/><rect x="480" y="238" width="2.5" height="16"/><rect x="600" y="238" width="2.5" height="16"/><rect x="720" y="238" width="2.5" height="16"/>
+  </g>
+  <g stroke="var(--line)" stroke-width="1">
+    <line x1="120" y1="208" x2="840" y2="208" stroke-dasharray="3 4"/>
+  </g>
+  <g font-size="12" fill="var(--muted)">
+    <text x="128" y="222">não roda no silêncio</text>
+    <text x="250" y="251">só o SGP41, 170 ms a cada 10 s (leitura completa a cada 2 min)</text>
+  </g>
+  <!-- eixo -->
+  <g stroke="currentColor" stroke-width="1"><line x1="120" y1="268" x2="840" y2="268"/>
+    <line x1="120" y1="268" x2="120" y2="273"/><line x1="240" y1="268" x2="240" y2="273"/><line x1="360" y1="268" x2="360" y2="273"/><line x1="480" y1="268" x2="480" y2="273"/><line x1="600" y1="268" x2="600" y2="273"/><line x1="720" y1="268" x2="720" y2="273"/><line x1="840" y1="268" x2="840" y2="273"/></g>
+  <g font-size="12" fill="currentColor" text-anchor="middle">
+    <text x="120" y="286">0 s</text><text x="240" y="286">10</text><text x="360" y="286">20</text><text x="480" y="286">30</text><text x="600" y="286">40</text><text x="720" y="286">50</text><text x="840" y="286">60 s</text>
+  </g>
+  <g font-size="12" fill="var(--muted)" text-anchor="end">
+    <text x="900" y="52">~24,8 mA</text>
+    <text x="900" y="190">6,7 mA</text>
+  </g>
+</svg>
+</div>
+<figcaption><b>Um minuto de silêncio em cada modo, em escala.</b> No modo coleta tudo trabalha sem parar. No modo produto o microfone fica ligado só 1,28 s a cada 4,25 s, e a IA nem roda enquanto não há som. Essa diferença derruba o consumo de ~24,8 mA para 6,7 mA.</figcaption>
+</figure>
+</section>
+
+<!-- ========================================================== -->
+<section id="ia">
+<h2>Como a IA decide</h2>
+<div class="prose">
+<p>A cada segundo de áudio, o firmware calcula um <b>log‑mel</b> (49 quadros × 32 faixas de frequência, em ponto fixo, porque o chip não tem FPU) e passa pela rede <b>V8‑M</b> (DS‑CNN INT8, 29 KB). A saída é uma probabilidade <code>p</code> entre 0 e 1 de o trecho ser risco: grito, choro, raiva, medo.</p>
+<p>Uma janela alta sozinha não dispara nada. O firmware guarda as <b>últimas 4 probabilidades</b> e conta quantas passaram do limiar:</p>
+</div>
+<dl class="kv">
+  <dt>liga o risco</dt><dd>2 ou mais das 4 janelas com p ≥ 0,75</dd>
+  <dt>mantém o risco</dt><dd>2 ou mais com p ≥ 0,70 (histerese: mais fácil manter que ligar)</dd>
+  <dt>desliga</dt><dd>quando os votos caem para menos de 2</dd>
+  <dt>ao dormir</dt><dd>o histórico é zerado; votos de antes do sono não contam</dd>
+</dl>
+
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 760 270" role="img" aria-label="Exemplo de votação em 8 segundos: um pico isolado no segundo 2 não liga o alarme; no segundo 4, a segunda janela acima de 0,75 liga o risco, que se mantém até o segundo 7 e desliga no 8.">
+  <!-- área do gráfico: x 70..730 (8 colunas de 82,5), y 20..170 => p 0..1 (150 px) -->
+  <g stroke="var(--line)" stroke-width="1">
+    <line x1="70" y1="170" x2="730" y2="170" stroke="currentColor"/>
+    <line x1="70" y1="95" x2="730" y2="95"/>
+    <line x1="70" y1="20" x2="730" y2="20"/>
+  </g>
+  <g fill="currentColor" font-size="12" text-anchor="end">
+    <text x="62" y="174">0</text><text x="62" y="99">0,5</text><text x="62" y="24">1</text>
+  </g>
+  <!-- limiar: 0,75 (y=57,5) nos segundos 1-3; 0,70 (y=65) nos segundos 4-7 em risco; 0,75 de novo no 8 -->
+  <polyline points="70,57.5 317.5,57.5 317.5,65 647.5,65 647.5,57.5 730,57.5" fill="none" stroke="var(--risk)" stroke-width="1.5" stroke-dasharray="5 4"/>
+  <text x="726" y="50" font-size="12" text-anchor="end" fill="var(--risk)">limiar 0,75 · em risco 0,70</text>
+  <!-- barras p: [0.10,0.82,0.40,0.78,0.72,0.20,0.15,0.10] -->
+  <g>
+    <rect x="96" y="155" width="30" height="15" rx="2" fill="currentColor" opacity="0.45"/>
+    <rect x="178.5" y="47" width="30" height="123" rx="2" fill="var(--hot)"/>
+    <rect x="261" y="110" width="30" height="60" rx="2" fill="currentColor" opacity="0.45"/>
+    <rect x="343.5" y="53" width="30" height="117" rx="2" fill="var(--hot)"/>
+    <rect x="426" y="62" width="30" height="108" rx="2" fill="var(--hot)"/>
+    <rect x="508.5" y="140" width="30" height="30" rx="2" fill="currentColor" opacity="0.45"/>
+    <rect x="591" y="147.5" width="30" height="22.5" rx="2" fill="currentColor" opacity="0.45"/>
+    <rect x="673.5" y="155" width="30" height="15" rx="2" fill="currentColor" opacity="0.45"/>
+  </g>
+  <g font-size="12" fill="currentColor" text-anchor="middle" font-family="var(--f-mono)">
+    <text x="111" y="150">0,10</text><text x="193.5" y="42">0,82</text><text x="276" y="105">0,40</text><text x="358.5" y="48">0,78</text>
+    <text x="441" y="57">0,72</text><text x="523.5" y="135">0,20</text><text x="606" y="142">0,15</text><text x="688.5" y="150">0,10</text>
+  </g>
+  <g font-size="12" fill="var(--muted)" text-anchor="middle">
+    <text x="111" y="188">1 s</text><text x="193.5" y="188">2</text><text x="276" y="188">3</text><text x="358.5" y="188">4</text><text x="441" y="188">5</text><text x="523.5" y="188">6</text><text x="606" y="188">7</text><text x="688.5" y="188">8</text>
+  </g>
+  <!-- votos e estado -->
+  <g font-size="12" fill="currentColor" text-anchor="middle" font-family="var(--f-mono)">
+    <text x="30" y="214" text-anchor="start" font-family="var(--f-body)" fill="var(--muted)">votos</text>
+    <text x="111" y="214">0</text><text x="193.5" y="214">1</text><text x="276" y="214">1</text><text x="358.5" y="214" font-weight="600">2</text><text x="441" y="214">3</text><text x="523.5" y="214">2</text><text x="606" y="214">2</text><text x="688.5" y="214">1</text>
+  </g>
+  <text x="30" y="246" font-size="12" fill="var(--muted)">estado</text>
+  <rect x="70" y="232" width="247.5" height="20" fill="currentColor" opacity="0.12"/>
+  <rect x="317.5" y="232" width="330" height="20" fill="var(--risk)" opacity="0.9"/>
+  <rect x="647.5" y="232" width="82.5" height="20" fill="currentColor" opacity="0.12"/>
+  <g font-size="12" text-anchor="middle" font-weight="600">
+    <text x="193.5" y="246" fill="currentColor">NORMAL</text>
+    <text x="482.5" y="246" fill="var(--paper)">RISCO → LED aceso + alerta</text>
+    <text x="688.5" y="246" fill="currentColor">NORMAL</text>
+  </g>
+</svg>
+</div>
+<figcaption><b>Votação de 2 em 4, num exemplo de 8 segundos.</b> O pico do segundo 2 sozinho não liga o alarme (1 voto). No segundo 4 surge o segundo voto dentro das últimas 4 janelas e o risco liga. Em risco o limiar cai para 0,70, então ele se mantém até sobrar só 1 voto, no segundo 8. Nos testes 4 a 7, essa regra foi a única sem nenhum alarme falso.</figcaption>
+</figure>
+</section>
+
+<!-- ========================================================== -->
+<section id="memoria">
+<h2>Onde a IA fica na memória</h2>
+<div class="prose">
+<p>O ESP32‑C6 tem <b>8 MB de flash</b> e <b>452 KB de RAM</b>. Os <b>pesos da rede (29 KB) ficam na flash</b>: ela é mapeada na memória através de um cache, e o processador lê os pesos direto dali, sem copiar para a RAM. Na RAM fica só o que muda durante o cálculo, ou seja, a <b>arena</b> com os resultados de cada camada e o <b>áudio</b> que está chegando.</p>
+</div>
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 860 250" role="img" aria-label="Uso de memória: na partição do app de 6 MB, o firmware ocupa 0,52 MB, incluindo o modelo de 29 KB; na RAM de 452 KB, 163 KB são fixos no build, incluindo a arena de 64 KB, mais 64 KB de áudio e cerca de 40 KB de pilhas, sobrando cerca de 185 KB.">
+  <g font-size="13" fill="currentColor">
+    <text x="20" y="28" font-family="var(--f-mono)" letter-spacing="1" fill="var(--muted)">FLASH · PARTIÇÃO DO APP (6 MB)</text>
+    <text x="20" y="138" font-family="var(--f-mono)" letter-spacing="1" fill="var(--muted)">RAM PRINCIPAL (452 KB)</text>
+  </g>
+  <!-- flash: 6144 KB => 800 px (0,1302 px/KB); usado 531 KB => 69 px -->
+  <rect x="20" y="40" width="69" height="30" fill="var(--accent)"/>
+  <rect x="91" y="40" width="729" height="30" fill="currentColor" opacity="0.1"/>
+  <g font-size="12" fill="currentColor">
+    <text x="20" y="90" font-weight="600">firmware 0,52 MB (8,6 %)</text>
+    <text x="20" y="106" fill="var(--muted)">inclui o modelo V8‑M (29 KB) e o TFLite Micro (~55 KB)</text>
+    <text x="455" y="60" text-anchor="middle" fill="var(--muted)">livre ≈ 5,5 MB</text>
+  </g>
+  <!-- RAM: 452 KB => 800 px (1,77 px/KB). fixo sem arena 99 KB=175; arena 64=113; áudio 64=113; pilhas ~40=71; livre 185=328 -->
+  <rect x="20" y="150" width="175" height="30" fill="currentColor" opacity="0.45"/>
+  <rect x="197" y="150" width="113" height="30" fill="var(--accent)"/>
+  <rect x="312" y="150" width="113" height="30" fill="var(--hot)"/>
+  <rect x="427" y="150" width="71" height="30" fill="currentColor" opacity="0.25"/>
+  <rect x="500" y="150" width="320" height="30" fill="currentColor" opacity="0.1"/>
+  <g font-size="12" fill="currentColor" text-anchor="middle">
+    <text x="107" y="200">resto do firmware</text><text x="107" y="216" fill="var(--muted)">99 KB</text>
+    <text x="253" y="200" font-weight="600">arena da IA</text><text x="253" y="216" fill="var(--muted)">64 KB (36,6 usados)</text>
+    <text x="368" y="200" font-weight="600">áudio 2 × 1 s</text><text x="368" y="216" fill="var(--muted)">64 KB</text>
+    <text x="462" y="200">pilhas</text><text x="462" y="216" fill="var(--muted)">~40 KB</text>
+    <text x="660" y="170" fill="var(--muted)">livre ≈ 185 KB (menos com o Thread)</text>
+  </g>
+  <text x="20" y="242" font-size="12" fill="var(--muted)">Fixo no build: 163 KB (resto + arena). Áudio e pilhas são alocados no boot; os ~40 KB de pilhas são estimativa.</text>
+</svg>
+</div>
+<figcaption><b>A flash sobra; a RAM é o que limita.</b> Caberia um modelo muitas vezes maior na flash, mas uma rede maior precisa de mais arena para as ativações e, sem FPU, levaria mais que os ~280 ms de hoje. Números do <code>idf.py size</code> de 16/10/2026.</figcaption>
+</figure>
+</section>
+
+<!-- ========================================================== -->
+<section id="ciclos">
+<h2>Escuta em ciclos (modo produto)</h2>
+<div class="prose">
+<p>O microfone ligado é o que mais gasta, porque enquanto o I2S roda o ESP32‑C6 não consegue dormir. A escuta em ciclos desliga o microfone quando o ambiente está quieto e o religa a intervalos para conferir se algo mudou. Três ideias sustentam a decisão:</p>
+</div>
+<dl class="kv">
+  <dt>fundo</dt><dd>o nível "normal" do cômodo, aprendido sozinho a partir da mediana de cada segundo. Desce rápido e sobe devagar (~50 s). Com isso o ventilador (~68 dB) vira fundo e para de acordar a placa.</dd>
+  <dt>som</dt><dd>pelo menos 4 blocos de 32 ms (~130 ms) no segundo, todos ≥ fundo + 6 dB</dd>
+  <dt>interesse</dt><dd>um segundo com som <b>e</b> a IA com p ≥ 0,2, ou seja, algo com cara de voz</dd>
+</dl>
+
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 820 300" role="img" aria-label="Máquina de estados da escuta: depois do boot a placa fica em escuta contínua; passa para escuta em ciclos depois de 30 segundos sem interesse e pelo menos 15 segundos acordada, sem risco; volta para a escuta contínua quando há som acima do fundo.">
+  <defs>
+    <marker id="a3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor"/></marker>
+  </defs>
+  <g fill="none" stroke-width="2">
+    <rect x="60" y="100" width="270" height="110" rx="10" stroke="var(--hot)"/>
+    <rect x="490" y="100" width="270" height="110" rx="10" stroke="var(--accent)"/>
+  </g>
+  <g fill="none" stroke="currentColor" stroke-width="1.5">
+    <path d="M330,128 C400,90 420,90 488,128" marker-end="url(#a3)"/>
+    <path d="M488,182 C420,220 400,220 332,182" marker-end="url(#a3)"/>
+    <path d="M150,100 C150,50 240,50 240,98" marker-end="url(#a3)"/>
+    <line x1="0" y1="155" x2="58" y2="155" marker-end="url(#a3)"/>
+  </g>
+  <g text-anchor="middle" fill="currentColor">
+    <text x="195" y="135" font-family="var(--f-display)" font-weight="700" font-size="16" fill="var(--hot)">Escuta contínua</text>
+    <text x="195" y="158" font-size="13">mic ligado, IA a cada 1 s</text>
+    <text x="195" y="178" font-size="13" fill="var(--muted)">~24,8 mA</text>
+    <text x="625" y="135" font-family="var(--f-display)" font-weight="700" font-size="16" fill="var(--accent)">Escuta em ciclos</text>
+    <text x="625" y="158" font-size="13">mic 3 s desligado · ~1,25 s ouvindo</text>
+    <text x="625" y="178" font-size="13" fill="var(--muted)">sem IA · light sleep · 6,7 mA</text>
+    <text x="410" y="70" font-size="13" font-weight="600">30 s sem interesse</text>
+    <text x="410" y="86" font-size="12" fill="var(--muted)">e ≥ 15 s acordada, sem risco ativo</text>
+    <text x="410" y="236" font-size="13" font-weight="600">som no segundo ouvindo</text>
+    <text x="410" y="252" font-size="12" fill="var(--muted)">4 blocos ≥ fundo + 6 dB</text>
+    <text x="195" y="34" font-size="13" font-weight="600">interesse: som + p ≥ 0,2</text>
+    <text x="195" y="50" font-size="12" fill="var(--muted)">os 30 s recomeçam</text>
+    <text x="28" y="145" font-size="12" fill="var(--muted)">boot</text>
+    <text x="625" y="244" font-size="12" fill="var(--muted)">ao entrar: histórico de votos zerado</text>
+  </g>
+</svg>
+</div>
+<figcaption><b>Os dois estados da escuta.</b> Acordar depende só do dB, porque com o microfone desligado não há áudio para a IA. Dormir depende da IA: ruídos sem cara de voz (porta, teclado, ventilador mudando) acordam a placa por no mínimo 15 s e ela volta aos ciclos. Voz mantém a escuta contínua enquanto durar.</figcaption>
+</figure>
+
+<h3>Um ciclo em detalhe</h3>
+<div class="prose">
+<p>Quando o microfone liga, ele fica <b>mudo por ~256 ms</b> (2^18 ciclos do clock do I2S, uma característica do ICS‑43434), e esse trecho é descartado. Depois disso, o firmware mede ~1 s de blocos e decide. A curva abaixo é a corrente medida no teste da versão estável, em escala.</p>
+</div>
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 860 250" role="img" aria-label="Corrente de dois ciclos medidos: 1,28 segundo a 19,5 miliampères com o microfone ligado, 2,97 segundos a 1,1 miliampère dormindo; média de 6,7 miliampères.">
+  <!-- x: 0..8,5 s => 80..820 (87,06 px/s) ; y: 0..25 mA => 200..40 (6,4 px/mA) -->
+  <g stroke="var(--line)" stroke-width="1">
+    <line x1="80" y1="40" x2="820" y2="40"/><line x1="80" y1="72" x2="820" y2="72"/><line x1="80" y1="104" x2="820" y2="104"/><line x1="80" y1="136" x2="820" y2="136"/><line x1="80" y1="168" x2="820" y2="168"/>
+  </g>
+  <line x1="80" y1="200" x2="820" y2="200" stroke="currentColor"/>
+  <g font-size="12" fill="currentColor" text-anchor="end" font-family="var(--f-mono)">
+    <text x="72" y="204">0</text><text x="72" y="172">5</text><text x="72" y="140">10</text><text x="72" y="108">15</text><text x="72" y="76">20</text><text x="72" y="44">25 mA</text>
+  </g>
+  <!-- ciclo 1: on 0..1,28 (80..191.4) -> mudo 0..0,256 (80..102.3); off 1,28..4,25 (191.4..450) a 1,12 mA (y=192.8). ciclo 2: 4,25..5,53 (450..561.5), off até 8,5 (820) -->
+  <rect x="80" y="75.2" width="22.3" height="124.8" fill="var(--hot)" opacity="0.45"/>
+  <rect x="102.3" y="75.2" width="89.1" height="124.8" fill="var(--hot)"/>
+  <rect x="191.4" y="192.8" width="258.6" height="7.2" fill="var(--accent)"/>
+  <rect x="450" y="75.2" width="22.3" height="124.8" fill="var(--hot)" opacity="0.45"/>
+  <rect x="472.3" y="75.2" width="89.2" height="124.8" fill="var(--hot)"/>
+  <rect x="561.5" y="192.8" width="258.5" height="7.2" fill="var(--accent)"/>
+  <!-- média 6,74 mA -> y=156.9 -->
+  <line x1="80" y1="156.9" x2="820" y2="156.9" stroke="currentColor" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="816" y="150" font-size="12" text-anchor="end" fill="currentColor" font-weight="600">média 6,74 mA</text>
+  <g font-size="12" fill="currentColor">
+    <text x="102" y="64">mic ligado · 19,5 mA</text>
+    <text x="200" y="186">dormindo (light sleep) · 1,1 mA</text>
+    <text x="84" y="226" fill="var(--muted)">256 ms mudo</text>
+  </g>
+  <g stroke="currentColor"><line x1="80" y1="200" x2="80" y2="206"/><line x1="191.4" y1="200" x2="191.4" y2="206"/><line x1="450" y1="200" x2="450" y2="206"/><line x1="820" y1="200" x2="820" y2="206"/></g>
+  <g font-size="12" fill="currentColor" text-anchor="middle" font-family="var(--f-mono)">
+    <text x="191.4" y="242">1,28 s</text><text x="450" y="242">4,25 s</text><text x="805" y="242">8,5 s</text>
+  </g>
+</svg>
+</div>
+<figcaption><b>Onde a energia vai no silêncio.</b> As janelas de escuta respondem por ~87 % da média (5,9 mA) e o sono por ~12 % (0,8 mA). As leituras dos sensores a cada 2 min somam só ~0,14 mA. Para economizar mais, o que mexe é encurtar ou espaçar a janela de escuta.</figcaption>
+</figure>
+</section>
+
+<!-- ========================================================== -->
+<section id="sensores">
+<h2>Sensores e envio em lote</h2>
+<div class="prose">
+<p>No modo produto, uma leitura são 5 amostras a 2 Hz (2,5 s) de SHT40, DPS368, VEML7700 e AS7341, feitas a cada 2 min. O resultado vai para um buffer na RAM e só é enviado quando juntam 5 leituras. Assim o rádio liga uma vez a cada 10 min, e nenhuma medição se perde. Cada mensagem leva o campo <code>age_s</code>, a idade da leitura, para o painel colocar cada ponto na hora certa.</p>
+<p>O SGP41 é a exceção. O algoritmo de VOC da Sensirion precisa de uma amostra a cada 10 s exatos para aprender o "normal" do cômodo, então ele roda sempre, nos dois modos. Depois de um reinício, o índice volta a sair em ~45 s e se reajusta em algumas horas.</p>
+</div>
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 820 200" role="img" aria-label="Linha do tempo de 10 minutos: leituras nos minutos 0, 2, 4, 6 e 8 entram no buffer; na quinta leitura o lote de 5 mensagens é enviado pelo MQTT; se falhar, o buffer guarda até 15 leituras.">
+  <defs><marker id="a4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--accent)"/></marker></defs>
+  <!-- x: 0..10 min => 60..760 (70 px/min) -->
+  <line x1="60" y1="120" x2="760" y2="120" stroke="currentColor"/>
+  <g stroke="currentColor"><line x1="60" y1="120" x2="60" y2="126"/><line x1="200" y1="120" x2="200" y2="126"/><line x1="340" y1="120" x2="340" y2="126"/><line x1="480" y1="120" x2="480" y2="126"/><line x1="620" y1="120" x2="620" y2="126"/><line x1="760" y1="120" x2="760" y2="126"/></g>
+  <g font-size="12" fill="currentColor" text-anchor="middle" font-family="var(--f-mono)">
+    <text x="60" y="142">0 min</text><text x="200" y="142">2</text><text x="340" y="142">4</text><text x="480" y="142">6</text><text x="620" y="142">8</text><text x="760" y="142">10</text>
+  </g>
+  <g fill="var(--accent)">
+    <circle cx="60" cy="100" r="7"/><circle cx="200" cy="100" r="7"/><circle cx="340" cy="100" r="7"/><circle cx="480" cy="100" r="7"/><circle cx="620" cy="100" r="7"/>
+  </g>
+  <g font-size="12" fill="var(--muted)" text-anchor="middle">
+    <text x="60" y="82">1/5</text><text x="200" y="82">2/5</text><text x="340" y="82">3/5</text><text x="480" y="82">4/5</text><text x="620" y="82">5/5</text>
+  </g>
+  <path d="M628,96 C660,60 690,44 724,40" fill="none" stroke="var(--accent)" stroke-width="1.8" marker-end="url(#a4)"/>
+  <rect x="728" y="22" width="86" height="36" rx="3" fill="none" stroke="var(--accent)" stroke-width="1.5"/>
+  <text x="771" y="38" font-size="12" text-anchor="middle" fill="currentColor" font-weight="600">MQTT</text>
+  <text x="771" y="52" font-size="11" text-anchor="middle" fill="var(--muted)">5 mensagens</text>
+  <g font-size="12" fill="currentColor">
+    <text x="60" y="176">Cada ponto: 5 amostras em 2,5 s, vai para o buffer.</text>
+    <text x="60" y="194" fill="var(--muted)">Falhou o envio? As leituras ficam no buffer (até 15, ou 30 min) e saem na próxima vez.</text>
+  </g>
+</svg>
+</div>
+<figcaption><b>Ler sempre, enviar pouco.</b> O custo de uma leitura é ~17 mC, quase todo do ESP acordado e não das medições. A cada 2 min isso dá ~0,14 mA de média. No perfil antigo, com sensores a 2 Hz sem parar, eram 1,5 mA.</figcaption>
+</figure>
+</section>
+
+<!-- ========================================================== -->
+<section id="energia">
+<h2>Energia medida</h2>
+<div class="prose">
+<p>Medições com o Power Profiler Kit II no lugar da bateria (3,74 V no conector J6, sem USB), em 15/10/2026. A autonomia é a conta ideal 3000 mAh ÷ corrente: não considera o corte por tensão baixa nem o envelhecimento da bateria, e o rádio ainda não entrou.</p>
+</div>
+<figure>
+<div class="scroll">
+<svg viewBox="0 0 820 300" role="img" aria-label="Barras de consumo: placa parada 1,2 mA, sensores a 2 Hz 2,7 mA, produto em silêncio 6,7 mA, microfone ligado 19,8 mA, microfone e IA 24,8 mA.">
+  <!-- x: 0..25 mA => 250..700 (18 px/mA) -->
+  <g stroke="var(--line)" stroke-width="1">
+    <line x1="250" y1="16" x2="250" y2="262" stroke="currentColor"/><line x1="340" y1="16" x2="340" y2="262"/><line x1="430" y1="16" x2="430" y2="262"/><line x1="520" y1="16" x2="520" y2="262"/><line x1="610" y1="16" x2="610" y2="262"/><line x1="700" y1="16" x2="700" y2="262"/>
+  </g>
+  <g font-size="12" fill="currentColor" text-anchor="middle" font-family="var(--f-mono)">
+    <text x="250" y="282">0</text><text x="340" y="282">5</text><text x="430" y="282">10</text><text x="520" y="282">15</text><text x="610" y="282">20</text><text x="700" y="282">25 mA</text>
+  </g>
+  <g font-size="13" fill="currentColor" text-anchor="end">
+    <text x="240" y="42">Placa parada (dormindo)</text>
+    <text x="240" y="90">Sensores a 2 Hz, sem mic</text>
+    <text x="240" y="138" font-weight="700" fill="var(--accent)">Produto em silêncio</text>
+    <text x="240" y="186">Microfone ligado, sem IA</text>
+    <text x="240" y="234">Coleta / escuta contínua</text>
+  </g>
+  <g>
+    <rect x="250" y="26" width="21.6" height="24" rx="2" fill="currentColor" opacity="0.5"/>
+    <rect x="250" y="74" width="49" height="24" rx="2" fill="currentColor" opacity="0.5"/>
+    <rect x="250" y="122" width="121.3" height="24" rx="2" fill="var(--accent)"/>
+    <rect x="250" y="170" width="357" height="24" rx="2" fill="currentColor" opacity="0.5"/>
+    <rect x="250" y="218" width="446.4" height="24" rx="2" fill="var(--hot)"/>
+  </g>
+  <g font-size="12" fill="currentColor" font-family="var(--f-mono)">
+    <text x="278" y="42">1,2 mA · ~104 dias</text>
+    <text x="305" y="90">2,7 mA · ~46 dias</text>
+    <text x="378" y="138" font-weight="600">6,7 mA · ~18,5 dias</text>
+    <text x="614" y="186">19,8 · ~6 d</text>
+    <text x="702" y="234">24,8 · ~5 d</text>
+  </g>
+</svg>
+</div>
+<figcaption><b>O que custa cada parte.</b> O microfone ligado é o maior salto (+18,6 mA): não pelo chip do microfone, que gasta ~0,5 mA, mas porque o I2S impede o ESP de dormir. A IA soma +4,6 mA (280 ms a 160 MHz por segundo). O modo produto fica perto da placa parada enquanto o cômodo está quieto. Num dia típico (16 h quieto, 8 h com gente), a média estimada fica em ~12,8 mA, cerca de 10 dias.</figcaption>
+</figure>
+<div class="callout hot">
+<p><b>Piso da placa.</b> Dormindo, a placa toda puxa ~0,76–1,1 mA. Quase nada disso é do ESP: são os reguladores, o IP5306 e os sensores em repouso. Só uma revisão de hardware (buck‑boost no lugar do D7 + LDO) mexe nessa parcela.</p>
+</div>
+</section>
+
+<!-- ========================================================== -->
+<section id="radio">
+<h2>Rádio Thread e sono</h2>
+<div class="prose">
+<p>O Thread funciona como <b>Sleepy End Device</b>: o rádio fica desligado e acorda a cada 1 s para perguntar ao roteador pai se há mensagens (poll), e quando precisa transmitir. O chip usa <b>light sleep</b>, que mantém a RAM ligada: a conexão, as chaves e a sessão MQTT continuam, e a rede nem percebe que o ESP dormiu.</p>
+<p>O <b>deep sleep foi testado e removido</b>. Ele reiniciava o chip a cada ciclo de ~4 s, derrubava a conexão Thread e economizava só 0,11 mA, porque o piso é da placa e não do ESP.</p>
+<p>Estimativa do rádio, ainda a medir no laboratório: <b>+0,3 a 1,2 mA</b> na média. Os picos de transmissão são altos (~100–150 mA a 10 dBm) mas duram milissegundos. O risco real é o pico derrubar a tensão e causar brownout, por isso vale testar potência menor (0–3 dBm) com o roteador perto.</p>
+</div>
+</section>
+
+<!-- ========================================================== -->
+<section id="uso">
+<h2>Como usar</h2>
+<h3>Escolher o modo</h3>
+<pre><code>// main/main.c
+#define APP_MODE           APP_MODE_PRODUTO   // APP_MODE_COLETA (1) ou APP_MODE_PRODUTO (2)
+#define APP_ENABLE_THREAD  0                  // 0 em casa, 1 no laboratório (rede Thread + MQTT)</code></pre>
+<div class="prose"><p>No boot aparece uma linha como <code>Modo 2: PRODUTO (economia) | Thread desligado</code> para confirmar o que está gravado na placa. Os parâmetros finos do produto (2 min, lote de 5, até 15 guardadas) ficam em <code>main/power_profile.h</code>, e os da escuta em <code>main/audio_ml.c</code>.</p></div>
+
+<h3>O que sai no serial</h3>
+<div class="tbl">
+<table>
+  <thead><tr><th>Linha</th><th>Quando</th><th>Para quê</th></tr></thead>
+  <tbody>
+    <tr><td class="n">tabela + RESUMO BURST</td><td>cada burst / leitura</td><td>T, UR, pressão, lux, dB, VOC, espectro, flags da norma</td></tr>
+    <tr><td class="n">AI,uptime,n,p,…</td><td>cada inferência</td><td>gráfico da IA no <code>monitor.py</code> / <code>ai_plot.py</code></td></tr>
+    <tr><td class="n">LVL,uptime,fundo,…</td><td>cada segundo ouvido (produto)</td><td>ver por que a escuta dormiu ou acordou</td></tr>
+    <tr><td class="n">LOTE: n/5 …</td><td>cada leitura (produto)</td><td>quantas leituras estão esperando envio</td></tr>
+    <tr><td class="n">RESET,cod,motivo</td><td>boot</td><td>achar reinícios (brownout, watchdog)</td></tr>
+    <tr><td class="n">AUD,seq,crc,…</td><td>gravando (coleta)</td><td>áudio para o <code>record.py</code></td></tr>
+  </tbody>
+</table>
+</div>
+
+<h3>Ferramentas no PC</h3>
+<div class="tbl">
+<table>
+  <thead><tr><th>Comando</th><th>O que faz</th></tr></thead>
+  <tbody>
+    <tr><td class="n">python3 tools/monitor.py --port /dev/ttyACM0</td><td>Terminal, log em <code>dados/logs/</code> e três gráficos ao vivo: IA, sensores e espectro</td></tr>
+    <tr><td class="n">python3 tools/record.py --port /dev/ttyACM0</td><td>Grava áudio pela placa (modo coleta) para treinar a IA</td></tr>
+    <tr><td class="n">python3 tools/ai_plot.py --file &lt;log&gt;</td><td>Refaz o gráfico da IA de uma sessão antiga</td></tr>
+  </tbody>
+</table>
+</div>
+</section>
+
+<!-- ========================================================== -->
+<section id="limites">
+<h2>Limites conhecidos</h2>
+<div class="tbl">
+<table>
+  <thead><tr><th>Ponto</th><th>Efeito</th><th>Caminho</th></tr></thead>
+  <tbody>
+    <tr><td>Latência da escuta em ciclos</td><td>Um grito que começa com o microfone desligado é ouvido até ~3 s depois</td><td>Microfone com detecção de som (ex.: VM3011) na próxima placa</td></tr>
+    <tr><td>Casa com TV ou conversa o dia todo</td><td>Escuta contínua, ~24,8 mA (~5 dias)</td><td>A autonomia real depende do uso</td></tr>
+    <tr><td>dB nas leituras do produto</td><td>Com o mic desligado, o valor de som enviado pode ser de segundos antes</td><td>Marcar como "sem leitura" nesses segundos</td></tr>
+    <tr><td>Brownout com o rádio</td><td>Picos de TX podem derrubar o 3V3 pelo caminho D7 + LDO</td><td>TX 0–3 dBm, capacitor de reserva, buck‑boost na revisão</td></tr>
+    <tr><td>Rádio não medido</td><td>Falta a última parcela da conta de autonomia</td><td>Teste com PPK2 no laboratório, <code>APP_ENABLE_THREAD 1</code></td></tr>
+  </tbody>
+</table>
+</div>
+</section>
+
+<footer>
+  Números de <span class="mono">docs/testes/energia/registro.md</span> (testes 1 a 4 e versão estável) e <span class="mono">docs/testes/ia/registro.md</span>. Firmware: ESP‑IDF 5.4.1, ESP32‑C6, IA V8‑M.
+</footer>
+</div>
+</body>
+</html>

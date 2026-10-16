@@ -26,11 +26,11 @@ Uso:
   python3 ml/train_v7.py \
       --cremad /caminho/CREMA-D/AudioWAV \
       --esc50 /caminho/ESC-50/audio --esc50-csv /caminho/ESC-50/meta/esc50.csv \
-      --recordings recordings \
+      --recordings dados/recordings \
       --baseline ml/build_v7/v61.tflite \
       --export
 
-Rotulo das gravacoes do aparelho: pela coluna "conteudo" de recordings/index.csv
+Rotulo das gravacoes do aparelho: pela coluna "conteudo" de dados/recordings/index.csv
 (palavras como grito, choro, briga, raiva, socorro -> risco; o resto ->
 nao-risco). Para forcar, crie uma coluna "classe" com risco / nao_risco /
 ignorar.
@@ -618,7 +618,7 @@ def main():
     ap.add_argument("--manifest", default="ml/dataset/voicevote_v61_manifest.csv")
     ap.add_argument("--esc50", default=None, help="pasta audio/ do ESC-50")
     ap.add_argument("--esc50-csv", default=None)
-    ap.add_argument("--recordings", default=None, help="pasta recordings/ do tools/record.py")
+    ap.add_argument("--recordings", default=None, help="pasta dados/recordings/ do tools/record.py")
     ap.add_argument("--baseline", default=None, help="modelo V6.1 .tflite para comparar")
     ap.add_argument("--out", default="ml/build_v7")
     ap.add_argument("--epochs", type=int, default=60)

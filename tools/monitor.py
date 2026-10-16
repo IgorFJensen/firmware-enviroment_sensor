@@ -4,8 +4,8 @@ monitor.py - monitor completo do EnvSens: terminal + log em arquivo + graficos.
 
 Abre a porta serial UMA vez e, ao mesmo tempo:
   1. repete no terminal tudo o que o ESP imprime (como o idf.py monitor);
-  2. salva o log completo em logs/sessao_<data>.txt, com a hora do PC em cada linha;
-  3. salva as linhas da IA em docs/testes-ia/ai_<data>.csv (mesmo formato do ai_plot.py);
+  2. salva o log completo em dados/logs/sessao_<data>.txt, com a hora do PC em cada linha;
+  3. salva as linhas da IA em dados/logs/ai_<data>.csv (mesmo formato do ai_plot.py);
   4. mostra tres graficos ao vivo:
        - IA de audio: probabilidade, votos e nivel sonoro (igual ao ai_plot.py);
        - sensores: temperatura (SHT40 e DPS368), umidade, VOC, luz e pressao;
@@ -21,7 +21,7 @@ Ctrl+C (ou fechar uma janela) termina; os graficos sao salvos em PNG ao lado do 
 Se a porta cair (cabo, PC voltando da suspensao), o monitor reabre sozinho.
 Sessao longa sem o PC dormir:
   systemd-inhibit --what=sleep:idle python3 tools/monitor.py --port /dev/ttyACM0 --window 1800
-Para analisar depois: python3 tools/ai_plot.py --file logs/sessao_<data>.txt --png ia.png
+Para analisar depois: python3 tools/ai_plot.py --file dados/logs/sessao_<data>.txt --png ia.png
 
 Dependencias: pip install pyserial matplotlib
 """
@@ -225,10 +225,9 @@ def main():
     args = ap.parse_args()
 
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    os.makedirs("logs", exist_ok=True)
-    os.makedirs("docs/testes-ia", exist_ok=True)
-    log_path = f"logs/sessao_{stamp}.txt"
-    csv_path = f"docs/testes-ia/ai_{stamp}.csv"
+    os.makedirs("dados/logs", exist_ok=True)
+    log_path = f"dados/logs/sessao_{stamp}.txt"
+    csv_path = f"dados/logs/ai_{stamp}.csv"
     flog = open(log_path, "w", encoding="utf-8")
     fcsv = open(csv_path, "w", newline="")
     writer = csv.writer(fcsv)

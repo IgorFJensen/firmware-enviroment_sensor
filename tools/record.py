@@ -8,7 +8,7 @@ Fluxo:
   2. conta 3 s e grava 5 min direto do microfone da placa (16 kHz, 16 bits)
      (Ctrl+C durante a gravacao encerra antes e salva o que ja foi gravado)
   3. salva o WAV + um CSV com o que a IA respondeu durante o trecho
-  4. registra tudo em recordings/index.csv e pergunta o proximo
+  4. registra tudo em dados/recordings/index.csv e pergunta o proximo
 
 Comandos no lugar do conteudo:
   Enter  -> repete o conteudo anterior
@@ -18,7 +18,7 @@ Comandos no lugar do conteudo:
 
 Uso:
   python3 tools/record.py --port /dev/ttyACM0
-  python3 tools/record.py --port /dev/ttyACM0 --seconds 60 --out recordings
+  python3 tools/record.py --port /dev/ttyACM0 --seconds 60 --out dados/recordings
 
 Feche o idf.py monitor antes (a porta so pode ter um dono).
 Precisa do firmware com AUDIO_ML_STREAM=1. Dependencia: pip install pyserial
@@ -218,7 +218,7 @@ def main():
     ap.add_argument("--port", required=True, help="ex.: /dev/ttyACM0")
     ap.add_argument("--seconds", type=float, default=300.0,
                     help="duracao de cada trecho em segundos (padrao 300 = 5 min)")
-    ap.add_argument("--out", default="recordings", help="pasta de saida (padrao recordings/)")
+    ap.add_argument("--out", default="dados/recordings", help="pasta de saida (padrao dados/recordings/)")
     ap.add_argument("--countdown", type=int, default=3, help="contagem antes de gravar (s)")
     args = ap.parse_args()
 

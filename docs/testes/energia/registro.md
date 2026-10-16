@@ -7,7 +7,7 @@ Protocolo e montagem: `protocolo.md`.
 - **Montagem:** PPK2 em Source meter, 3,74 V no J6, sem USB e sem bateria.
 - **Gravação:** 100 kS/s, 29 min (2 ciclos completos de fases). Firmware com `APP_POWER_TEST 1`.
 - **Canais digitais:** não pegaram o GPIO15. As fases foram separadas pelos degraus de corrente e pelos tempos.
-- **Arquivos:** `fotos_power/teste real.csv` (5 GB, sessão inteira) e `fotos_power/testeenergia.csv` (últimos 10 s).
+- **Arquivos:** `dados/energia/teste real.csv` (5 GB, sessão inteira) e `dados/energia/testeenergia.csv` (últimos 10 s).
 
 | Fase | Ciclo 1 | Ciclo 2 | Autonomia ideal (3000 mAh) |
 |---|---|---|---|
@@ -72,7 +72,7 @@ Falta testar na placa.
 
 - **Montagem:** a mesma do teste 1.
 - **Firmware:** `POWER_TEST_FIXED_PHASE 4` e o critério novo de som/interesse, com mínimo contínuo de 15 s e o histórico de votos zerado ao dormir.
-- **Gravação:** `fotos_power/teste-sleep1.csv`, 141 s a 100 kS/s.
+- **Gravação:** `dados/energia/teste-sleep1.csv`, 141 s a 100 kS/s.
 - **Cenário:** livre, com o Igor em silêncio e depois falando. Os horários não foram anotados.
 
 | Trecho (s) | O que foi | Corrente |
@@ -93,7 +93,7 @@ Falta testar na placa.
 ## Teste 3 (15/10/2026, ~22:03): perfil ULP com deep sleep
 
 - **Firmware:** `APP_POWER_PROFILE POWER_PROFILE_ULP`, `ULP_DEEP_SLEEP 1`, sensores a cada 5 min, `ULP_QUICK_LOG 1`.
-- **Gravação:** `fotos_power/testesleep2.csv`, 142 s a 100 kS/s. Silêncio com uma fala por volta dos 96 s.
+- **Gravação:** `dados/energia/testesleep2.csv`, 142 s a 100 kS/s. Silêncio com uma fala por volta dos 96 s.
   A leitura de 5 min dos sensores não caiu dentro da gravação.
 
 | Medida | Valor |
@@ -113,7 +113,7 @@ Falta testar na placa.
 
 ## Teste 4 (15/10/2026, ~22:10): custo de uma leitura dos sensores (ULP deep, período de teste de 20 s)
 
-- **Gravação:** `fotos_power/testesleep3.csv`, 123 s em silêncio. As leituras saíram a cada 22,6 s:
+- **Gravação:** `dados/energia/testesleep3.csv`, 123 s em silêncio. As leituras saíram a cada 22,6 s:
   20 s mais o alinhamento com o ciclo de escuta.
 - **Cada leitura:**
   - 2,39 s acordado a 20 mA (escuta rápida + boot completo + init dos sensores), 49,0 mC;

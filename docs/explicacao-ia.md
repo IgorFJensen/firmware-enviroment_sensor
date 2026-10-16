@@ -1,7 +1,8 @@
 # Como funciona a IA de áudio do EnvSens (e como ela é treinada)
 
 > Material de estudo para o TCC (capítulo 5, Detecção de Risco pela Voz).
-> Estado em 14/10/2026: **V8‑M na placa**, limiar 0,75 / 0,70, 2 votos em 4, inferência a cada 1 s.
+> Estado em 16/10/2026: **V8‑M na placa**, limiar 0,75 / 0,70, 2 votos em 4, inferência a cada 1 s.
+> No modo PRODUTO a IA só roda quando há som (escuta em ciclos, seção 8). Visão geral com diagramas: `docs/guia-envsens.html`.
 > A história das versões anteriores (V6.1 e V7) está na seção 9, porque ela é o argumento do capítulo.
 
 ---
@@ -34,7 +35,7 @@ O áudio passa por três tarefas do FreeRTOS (`main/audio_ml.c`):
    - Avisa a tarefa de alerta quando o estado muda.
    - Imprime uma linha `AI,...` no serial, que é o que o `tools/monitor.py` e o `tools/ai_plot.py` desenham.
    - Durante a rede, segura um *lock* de energia que mantém a CPU em 160 MHz. No resto do tempo, a CPU pode baixar o clock (seção 8).
-3. **Gravação pelo USB** (opcional, `tools/record.py`). O PC manda `S` e cada bloco vira uma linha de texto `AUD,...` (base64 + CRC). É assim que gravamos o som real da placa para o treino.
+3. **Gravação pelo USB** (só no modo COLETA, `tools/record.py`). O PC manda `S` e cada bloco vira uma linha de texto `AUD,...` (base64 + CRC). É assim que gravamos o som real da placa para o treino.
 
 **Janelas sem sobreposição:** cada inferência olha um segundo novo. Antes (V6.1/V7), a inferência levava ~850 ms e só rodava a cada 2 s, então metade do áudio nem era analisada. Com o log-mel em ponto fixo (seção 3), agora todo segundo é analisado.
 
@@ -168,6 +169,26 @@ valor_real ≈ escala × (valor_int8 − zero_point)
 - A saída também é int8, então a probabilidade tem "degraus". O valor **0,047** que aparece repetido no log é o menor degrau acima de zero e significa "nada".
 - Na placa, o modelo roda no **TensorFlow Lite Micro** (`esp-tflite-micro`), numa arena de 64 KB.
 
+### Onde a IA fica na memória (flash × RAM)
+
+O ESP32‑C6 tem **8 MB de flash** e **452 KB de RAM principal**. A IA usa as duas, cada uma para uma coisa:
+
+| Parte | Onde | Tamanho |
+|---|---|---|
+| Modelo V8‑M (pesos e estrutura, `model_data.cc`) | flash, só leitura | 29 KB |
+| Código do TensorFlow Lite Micro | flash | ~55 KB |
+| Tabelas do log-mel (Hann, senos/cossenos, filtros mel) | flash | poucos KB |
+| Arena do TFLite (ativações de cada camada) | RAM | 64 KB reservados, 36,6 KB usados |
+| Log-mel da janela, antes da normalização | RAM | 6,3 KB |
+| Áudio: 2 janelas de 1 s (double buffer, 16 bits) | RAM | 64 KB |
+
+- **A flash é mapeada na memória através de um cache.** O processador lê código e constantes direto dela, como se fossem RAM, sem copiar. Por isso os 29 KB de pesos **não ocupam RAM**: a rede lê da flash conforme calcula.
+- **Na RAM fica só o que muda durante o cálculo:** os resultados intermediários de cada camada (a arena) e o áudio que está chegando.
+- **Uso do sistema** (`idf.py size`, 16/10/2026):
+  - partição do app de 6 MB, com ~0,52 MB usados (8,6 %);
+  - na RAM, 163 KB fixos no build (variáveis, incluindo a arena, e código que precisa rodar da RAM). Sobram 288 KB para o heap, de onde saem o buffer de áudio, as pilhas das tarefas e, com o Thread ligado, a rede.
+- **O limite para uma IA maior é a RAM (a arena) e o tempo, não a flash.** Caberia um modelo muitas vezes maior na flash. Mas uma rede maior precisa de mais memória para as ativações e, sem FPU, demora mais que os ~280 ms de hoje e gasta mais bateria.
+
 ## 7. Do número ao alarme: limiar, votos, histerese
 
 Uma probabilidade sozinha oscila muito. O firmware (`update_temporal_decision` em `tinyml_runtime.cpp`) guarda as **4 últimas** probabilidades:
@@ -175,7 +196,9 @@ Uma probabilidade sozinha oscila muito. O firmware (`update_temporal_decision` e
 - **Limiar ON = 0,75:** uma janela com p ≥ 0,75 "vota risco".
 - **Ligar:** o alarme liga quando **2 das 4** últimas janelas votam. Um som isolado de 1 s não basta.
 - **Histerese:** com o alarme ligado, o voto passa a valer a partir de **0,70** (limiar OFF). O alarme só desliga quando menos de 2 das 4 janelas passam de 0,70. Isso evita o alarme piscar quando p fica perto do limite.
-- Quando o estado muda, o LED (GPIO15) acende ou apaga na hora e a tarefa de alerta envia `sensors/alert` pelo MQTT (seção 6 do `docs/explicacaoSensores.md`).
+- Quando o estado muda, o LED (GPIO15) acende ou apaga na hora e a tarefa de alerta envia `sensors/alert` pelo MQTT (seção 6 do `docs/explicacao-sensores.md`).
+
+- Quando a placa entra na escuta em ciclos, o histórico é **zerado**: um voto de antes do sono não se soma a um de depois.
 
 Os valores ficam em `components/tinyml_runtime/tinyml_runtime.h` (`TINYML_RISK_*`).
 
@@ -188,7 +211,7 @@ Os valores ficam em `components/tinyml_runtime/tinyml_runtime.h` (`TINYML_RISK_*
 
 Conclusão importante: **nenhuma combinação tem muitos eventos e quase nenhum alarme falso ao mesmo tempo**. O limite está no modelo, não no limiar. Os fluxos de teste do PC são pessimistas: trocam de som a cada 5 s, sem parar, durante 1 h.
 
-**2. Na placa, com testes reais** (`docs/testes-ia/registro.md`, teste 4). Com 0,85 e 2 de 4, choro e grito tocados perto da placa geraram só 2 alarmes. Simulando no CSV desse teste:
+**2. Na placa, com testes reais** (`docs/testes/ia/registro.md`, teste 4). Com 0,85 e 2 de 4, choro e grito tocados perto da placa geraram só 2 alarmes. Simulando no CSV desse teste:
 
 | Limiar | Regra | Alarmes na conversa (5 min) | Alarmes no choro/grito (4,5 min) |
 |---|---|---|---|
@@ -205,11 +228,18 @@ Ideia em estudo: um **"atalho"** em que uma única janela com p ≥ 0,90 já dis
 
 ## 8. IA e bateria
 
-Ouvir 100 % do tempo custa energia: o microfone e o I2S ficam ligados, e o chip não consegue dormir. Por isso:
-- a CPU só vai a 160 MHz durante a rede (~150 ms por segundo) e fica em 40 MHz no resto;
-- existe uma **escuta em ciclos** (`AUDIO_DUTY_*` em `main/audio_ml.c`): depois de 30 s sem som acima do fundo, o microfone fica 3 s desligado e ~1,25 s ligado, e qualquer som volta à escuta contínua. **Ainda precisa de ajuste**: com o fundo de 60–75 dB do quarto, o critério atual (pico de um bloco ≥ fundo + 6 dB) quase nunca vê "silêncio", então o modo ciclo não ativa. A correção planejada é comparar a energia média de cada segundo.
+Ouvir 100 % do tempo custa energia. Medido com o PPK2 em 15/10: com o microfone ligado, o chip não consegue dormir (**+18,6 mA**), e a IA soma **+4,6 mA** (CPU a 160 MHz durante os ~280 ms de cada inferência, 40 MHz no resto). Ouvindo sem parar, a placa fica em ~24,8 mA (~5 dias de bateria).
 
-Detalhes de energia em `docs/explicacaoSensores.md`, seção 8.
+Por isso o **modo PRODUTO** tem a **escuta em ciclos** (`main/audio_ml.c`):
+- **fundo:** o nível normal do cômodo, aprendido pela **mediana** de cada segundo (desce rápido, sobe devagar). O ventilador vira fundo;
+- **som:** pelo menos 4 blocos de 32 ms no segundo com nível ≥ fundo + 6 dB;
+- **interesse:** um segundo com som **e** a IA com p ≥ 0,2 (algo com cara de voz);
+- depois de **30 s sem interesse** (e pelo menos 15 s acordada, sem risco ativo), o microfone passa a ficar 3 s desligado e ~1,25 s ouvindo, com o chip em light sleep e sem rodar a IA;
+- som no trecho ouvindo → volta à escuta contínua com a IA.
+
+O critério antigo (o maior bloco ≥ o menor bloco + 6 dB) disparava sozinho: a variação natural entre blocos já dá 5–7 dB por segundo, e a placa nunca dormia. Com o critério novo, a média em silêncio medida foi **6,7 mA** (~18 dias). O custo é a latência: um evento que começa com o microfone desligado é ouvido até ~3 s depois. No modo COLETA a escuta em ciclos fica desligada.
+
+Detalhes de energia em `docs/explicacao-sensores.md`, seção 8.
 
 ## 9. A evolução V6.1 → V7 → V8 (o argumento central do capítulo)
 
@@ -264,11 +294,11 @@ Detalhes de energia em `docs/explicacaoSensores.md`, seção 8.
 7. **Quais as limitações?**
    - Grito e choro de datasets são diferentes dos reais da casa do usuário.
    - Só há ~1 min de risco gravado pela própria placa.
-   - O microfone fica sempre ligado, o que limita a bateria.
+   - Na escuta em ciclos, um evento pode ser ouvido até ~3 s depois; com conversa o dia todo, a placa fica em escuta contínua (~25 mA).
    - A V8 ainda dá alarmes falsos com risada e conversa nos testes pessimistas do PC.
 8. **Como melhorar?**
    - Gravar risco e não risco reais com a placa (`tools/record.py`) e retreinar.
    - O atalho de janela única com p ≥ 0,90.
-   - A escuta em ciclos ajustada.
+   - Um microfone com detecção de som (wake-on-sound) na próxima placa, para o ESP dormir sem ficar surdo.
    - Modelos maiores (BC-ResNet).
    - Combinar o áudio com os sensores ambientais.

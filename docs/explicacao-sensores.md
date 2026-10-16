@@ -1,7 +1,8 @@
 # Como o EnvSens lê os sensores (e o que faz com as leituras)
 
 > Material de estudo para o TCC (capítulo de firmware e medições).
-> Estado em 14/10/2026, branch `Audio-graph`. A IA de áudio está em `docs/explicacaoIA.md`.
+> Estado em 16/10/2026. A IA de áudio está em `docs/explicacao-ia.md`; a visão geral com diagramas, em `docs/guia-envsens.html`.
+> O firmware tem dois modos (`APP_MODE` em `main/main.c`): **COLETA**, com as leituras contínuas descritas na seção 3, e **PRODUTO**, com uma leitura a cada 2 min e envio em lote (seção 3.4).
 
 ---
 
@@ -32,8 +33,8 @@ O ESP32-C6 roda o **FreeRTOS**, um sistema operacional de tempo real. Cada funç
 |---|---|---|---|
 | `audio_capture` | 6 | `main/audio_ml.c` | lê o microfone a cada 32 ms e mede o dB |
 | `risk_alert` | 5 | `main/risk_alert.c` | envia o alerta de risco pelo MQTT na hora |
-| `ot_task` (Thread) | 5 | `main/system_init.c` | rede Thread e MQTT (hoje desligado: `APP_ENABLE_THREAD 0`) |
-| `sensor_task` | 4 | `main/sensor_task.c` | lê os sensores a 2 Hz, calcula médias e flags, publica |
+| `ot_task` (Thread) | 5 | `main/system_init.c` | rede Thread e MQTT (só com `APP_ENABLE_THREAD 1`) |
+| `sensor_task` | 4 | `main/sensor_task.c` | lê os sensores (2 Hz contínuo na coleta; 5 amostras a cada 2 min no produto), calcula médias e flags, publica |
 | `sgp_task` | 4 | `main/sensor_task.c` | mede o VOC a cada 10 s exatos |
 | `audio_infer` | 3 | `main/audio_ml.c` | log-mel + rede neural, uma vez por segundo |
 
@@ -46,7 +47,7 @@ A ordem do boot está em `main/main.c` (`app_main`):
 
 ## 3. O ciclo de leitura: amostra, burst e ciclo longo
 
-A `sensor_task` trabalha em três escalas de tempo:
+No **modo COLETA**, a `sensor_task` trabalha em três escalas de tempo:
 
 ```
 amostra (500 ms) ──► burst = 20 amostras (10 s) ──► ciclo longo = 5 bursts (~50 s)
@@ -79,6 +80,16 @@ Depois de 20 amostras:
 - Faz a média dos 5 bursts e guarda num histórico de 3 ciclos longos.
 - Mostra o **desvio padrão da temperatura** entre eles: uma medida de estabilidade de alguns minutos.
 - Hoje o ciclo longo só aparece no terminal (`CICLO LONGO`).
+
+### 3.4 Modo PRODUTO: uma leitura a cada 2 min, envio em lote
+
+- Uma leitura = **5 amostras a 2 Hz** (2,5 s), com as mesmas médias, contagens e flags de um burst.
+- A leitura vai para um **buffer na RAM**. Quando juntam **5 leituras** (10 min), elas saem pelo MQTT uma atrás da outra: o rádio liga uma vez só.
+- Cada mensagem leva o campo **`age_s`**, a idade da leitura em segundos, para o painel colocar o ponto na hora certa (ainda não há relógio/SNTP).
+- Se o envio falhar, as leituras ficam no buffer (até 15, ou 30 min) e saem na próxima vez.
+- Entre as leituras, a tarefa fica parada e o chip pode dormir. Custo medido: ~17 mC por leitura, ~0,14 mA de média (contra 1,5 mA com os sensores a 2 Hz sem parar).
+- O SGP41 continua na sua tarefa, a cada 10 s, nos dois modos.
+- Parâmetros em `main/power_profile.h`.
 
 ## 4. Cada sensor em detalhe
 
@@ -160,7 +171,7 @@ Todos os limites ficam num lugar só, `main/env_limits.h`, e as flags são calcu
 | `dark` | lux < 10 | informativa, não é crítica |
 | `voc_elevated` | índice VOC ≥ 150, **depois de 15 min** | ar 50 % pior que a média |
 | `nox_elevated` | sempre falso | NOx desligado |
-| `audio_risk` | a IA confirmou risco | ver `docs/explicacaoIA.md` |
+| `audio_risk` | a IA confirmou risco | ver `docs/explicacao-ia.md` |
 | `critical` | qualquer uma das de cima, exceto `dark` | o resumo mostra `STATUS: CRITICO -> ...` |
 
 **Cada flag depende só do próprio sensor.** Antes, uma falha no VEML desligava as flags de temperatura. Uma leitura inválida nunca dispara flag.
@@ -179,11 +190,11 @@ Quando a IA muda de estado (início ou fim do risco):
 
 ## 7. MQTT: o que é publicado
 
-Hoje o Thread está desligado (`APP_ENABLE_THREAD 0` em `main/main.c`), por causa do brownout, então o terminal mostra `MQTT: desconectado`. Com ele ligado:
+O Thread liga com `APP_ENABLE_THREAD 1` em `main/main.c`. Em casa, sem border router, fica em 0 e o terminal mostra `MQTT: desconectado` (no modo produto, as leituras esperam no buffer). Com ele ligado:
 
 - **Rede:** Thread (802.15.4, IPv6) até um border router, que encaminha ao broker Mosquitto. Configuração em `main/mqtt_handler.c`.
-- **`sensors/data`**, a cada burst (10 s), com QoS 1. Um JSON com:
-  - `cycle`, `burst`, `uptime_ms`;
+- **`sensors/data`**, com QoS 1: a cada burst (10 s) no modo coleta; no produto, um lote de 5 mensagens a cada 10 min. Um JSON com:
+  - `cycle`, `burst`, `uptime_ms`, `age_s` (idade da leitura; 0 no modo coleta);
   - `temperature_c` (corrigida), `temperature_raw_c`, `temperature_dps_c`, `temp_offset_c`, `humidity_pct`, `pressure_pa`, `lux`, `mic_db`;
   - `voc_index` e `nox_index` (`null` quando não há dado), `f1`…`f8`, `clear`, `nir`;
   - `audio_probability`, `audio_average`, `audio_votes`, `audio_history`, `audio_risk`;
@@ -198,18 +209,23 @@ Hoje o Thread está desligado (`APP_ENABLE_THREAD 0` em `main/main.c`), por caus
 - **DFS:** a CPU fica em 40 MHz e sobe para 160 MHz só quando alguém pede, como a rede neural (~150 ms por segundo).
 - **Light sleep automático** (*tickless idle*): quando todas as tarefas estão esperando, o chip dorme e acorda no próximo evento.
   - Com o **USB conectado ao PC, o light sleep fica bloqueado** de propósito (`CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION`), senão o monitor serial cairia. **A economia só aparece na bateria.**
-  - Enquanto o microfone está ligado, o driver I2S também impede o sono. Daí a **escuta em ciclos** (`docs/explicacaoIA.md`, seção 8), que ainda precisa de ajuste.
+  - Enquanto o microfone está ligado, o driver I2S também impede o sono. Daí a **escuta em ciclos** do modo produto (`docs/explicacao-ia.md`, seção 8).
 - No light sleep, o ESP-IDF deixaria todos os GPIOs flutuando. O firmware **mantém o estado** do GPIO19 (sensores), GPIO15 (LED), GPIO21/22 (I2C) e GPIO6/7 (microfone).
 - **Tick do FreeRTOS em 1000 Hz:** em 100 Hz, esperas de 1–5 ms dos drivers viravam zero, como os 5 ms do VEML ao ligar.
-- **Thread como Sleepy End Device** (fase D, pronto no código): o rádio fica desligado e consulta o roteador pai a cada 1 s. Antes ele era roteador, com o rádio sempre ligado (~170 mA da bateria estimados).
+- **Thread como Sleepy End Device** (fase D, pronto no código): o rádio fica desligado e consulta o roteador pai a cada 1 s. Antes ele era roteador, com o rádio sempre ligado (~170 mA da bateria estimados). O light sleep mantém a RAM, então a conexão sobrevive ao sono.
+- **Deep sleep foi testado e removido** (15/10): economizava só 0,11 mA, porque o piso de ~0,76 mA é da placa e não do ESP, e reiniciava o chip a cada ciclo, derrubando o Thread.
 
-**Estimativas** (ainda não medidas; o medidor de corrente chega em 15/10):
+**Medido com o PPK2 em 15/10** (3,74 V no J6, sem USB e sem rádio; detalhes em `docs/testes/energia/registro.md`):
 
-| Cenário | Consumo | Autonomia (3000 mAh) |
+| Situação | Consumo | Autonomia ideal (3000 mAh) |
 |---|---|---|
-| Antes, Thread desligado | ~30–35 mA | ~3 dias |
-| Antes, Thread como roteador | ~170 mA | ~15 h |
-| Meta com áudio contínuo | ~15–20 mA | ~6–8 dias |
+| Placa parada (dormindo) | 1,2 mA | ~104 dias |
+| Sensores a 2 Hz, sem microfone | 2,7 mA | ~46 dias |
+| **Modo produto em silêncio** | **6,7 mA** | **~18,5 dias** |
+| Microfone ligado, sem IA | 19,8 mA | ~6 dias |
+| Modo coleta / escuta contínua | 24,8 mA | ~5 dias |
+
+O rádio ainda não foi medido; a estimativa é de +0,3 a 1,2 mA. Antes da medição, a estimativa era de ~30–35 mA.
 
 **Robustez (fase A):**
 - **Watchdog de tarefas, 30 s:** se a tarefa de sensores, de captura ou de inferência travar, a placa reinicia sozinha. O motivo aparece no próximo boot (`RESET,...,watchdog de tarefa`).
@@ -220,7 +236,7 @@ Hoje o Thread está desligado (`APP_ENABLE_THREAD 0` em `main/main.c`), por caus
 
 | Ferramenta | Uso |
 |---|---|
-| `python3 tools/monitor.py --port /dev/ttyACM0` | terminal + log completo em `logs/` + gráficos ao vivo da IA e dos sensores (reabre a porta se cair) |
+| `python3 tools/monitor.py --port /dev/ttyACM0` | terminal + log completo em `dados/logs/` + gráficos ao vivo da IA e dos sensores (reabre a porta se cair) |
 | `python3 tools/ai_plot.py --file <log ou csv> --png ia.png` | gráfico da IA a partir de um log salvo |
 | `python3 tools/record.py --port /dev/ttyACM0` | grava áudio da placa para o treino |
 | `idf.py -p /dev/ttyACM0 flash` | grava o firmware |
@@ -236,6 +252,5 @@ Hoje o Thread está desligado (`APP_ENABLE_THREAD 0` em `main/main.c`), por caus
 7. **Limitações:**
    - temperatura sem calibração;
    - VOC relativo e lento para aprender;
-   - consumo ainda não medido;
-   - Thread desligado por causa do brownout;
+   - consumo do rádio ainda não medido, e os picos de transmissão podem causar brownout;
    - o AS7341 ainda não gera nenhuma informação útil ao usuário.

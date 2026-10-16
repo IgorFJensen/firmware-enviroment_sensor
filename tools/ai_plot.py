@@ -13,7 +13,7 @@ Uso:
   python3 tools/ai_plot.py --file log.txt --png ia.png
 
   # de um CSV gravado pelo modo ao vivo
-  python3 tools/ai_plot.py --file docs/testes-ia/ai_20261013_184636.csv --png ia.png
+  python3 tools/ai_plot.py --file docs/testes/ia/ai_20261013_184636.csv --png ia.png
 
 O eixo de tempo e continuo: se o ESP reiniciar, o grafico NAO volta para o
 zero; aparece uma linha vertical cinza "reinicio" e o contador no titulo.
@@ -273,14 +273,14 @@ def main():
     ap.add_argument("--baud", type=int, default=115200)
     ap.add_argument("--window", type=float, default=0,
                     help="ao vivo: mostra so os ultimos N segundos (0 = tudo, padrao)")
-    ap.add_argument("--out", help="CSV de saida (padrao ao vivo: docs/testes-ia/ai_<data>.csv)")
+    ap.add_argument("--out", help="CSV de saida (padrao ao vivo: dados/logs/ai_<data>.csv)")
     ap.add_argument("--png", help="salva o grafico em PNG")
     ap.add_argument("--echo", action="store_true",
                     help="ao vivo: repete no terminal as demais linhas do serial")
     args = ap.parse_args()
 
     if args.port and not args.out:
-        args.out = datetime.now().strftime("docs/testes-ia/ai_%Y%m%d_%H%M%S.csv")
+        args.out = datetime.now().strftime("dados/logs/ai_%Y%m%d_%H%M%S.csv")
         os.makedirs(os.path.dirname(args.out), exist_ok=True)
     writer = None
     if args.out:

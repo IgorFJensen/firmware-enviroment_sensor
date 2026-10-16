@@ -56,7 +56,7 @@ static const char *TAG = "MAIN";
  *      (minimo 15 s; volta aos ciclos apos 30 s sem voz).
  *    - Serial: as mesmas tabelas, linhas AI,... e LVL,... (nivel sonoro e
  *      decisao da escuta a cada segundo). Sem gravacao pelo USB.
- *    - Medido: ~6,9 mA em silencio, ~25 mA com voz (docs/testes-energia).
+ *    - Medido: ~6,9 mA em silencio, ~25 mA com voz (docs/testes/energia).
  *
  *  APP_ENABLE_THREAD: 1 liga o Thread (Sleepy End Device) e o MQTT; 0 deixa o
  *    radio desligado (em casa, sem border router). Vale nos dois modos.

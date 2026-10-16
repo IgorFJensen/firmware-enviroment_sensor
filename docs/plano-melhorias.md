@@ -9,11 +9,11 @@ feito aponta para o commit. As decisões do Igor ficam na seção "Decisões".
 - **NOx pode ser descartado por enquanto.** O SGP41 passa a medir só VOC, em modo de baixo consumo.
 - **Modo bateria com escuta em ciclos: aprovado.**
 - **Thread volta como end device dormente (SED),** para economizar o máximo de bateria.
-- **Corrente:** ainda não há como medir. Os números abaixo são estimativas de datasheet.
+- **Corrente:** medida com o PPK2 em 15/10 (`docs/testes/energia/registro.md`). As tabelas de "situação de partida" abaixo são as estimativas de antes.
 - **IA:** ajustar primeiro o limiar da V8‑M com testes; a V8‑S fica para depois.
 - **Deep sleep removido (15/10/2026).** Só light sleep: ele mantém a RAM e a conexão Thread (SED).
   O deep sleep economizava só 0,11 mA, porque o piso de ~0,76 mA é da placa, e derrubava o Thread a cada ciclo
-  (teste 3 em `docs/testes-energia/registro.md`).
+  (teste 3 em `docs/testes/energia/registro.md`).
 - **VOC sem estado salvo (15/10/2026).** A cada reinício, o algoritmo da Sensirion recomeça do zero: o índice sai em
   ~45 s e se ajusta ao ambiente em algumas horas. O Igor decidiu não salvar o estado na NVS, porque o VOC não é
   crítico e a Sensirion só recomenda restaurar depois de interrupções curtas (~10 min).
@@ -45,7 +45,9 @@ feito aponta para o commit. As decisões do Igor ficam na seção "Decisões".
 
 Fica para a fase B: o ritmo de 1 s do SGP41 é quebrado pela publicação MQTT.
 
-## Ajuste do limiar da IA V8‑M (FEITO, commit a05b4251; falta testar na placa)
+## Ajuste do limiar da IA V8‑M (FEITO, commit a05b4251; testado na placa)
+
+> Depois do teste 4 (13/10) o limiar foi para **0,75 / 0,70 com 2 de 4**, o valor atual (`docs/testes/ia/registro.md`). O texto abaixo descreve a escolha inicial de 0,85.
 
 - Script `ml/tune_v8.py`: escolhe a regra de votos e o limiar pela **detecção de eventos**
   (grito, choro e fala de risco inseridos no ruído real da placa), com limite de alarmes falsos/h.
@@ -97,14 +99,16 @@ Fica para a fase B: o ritmo de 1 s do SGP41 é quebrado pela publicação MQTT.
 - SGP41 só VOC, no modo de baixo consumo da Sensirion (amostra a cada 10 s, heater
   desligado entre as amostras). O NOx sai como `null`.
 - Escuta em ciclos (`main/audio_ml.c`, `AUDIO_DUTY_*`):
-  - o nível de fundo é aprendido sozinho (o silêncio da placa mede 55–62 dB, conforme o ambiente);
-  - "som" = um bloco de 32 ms ≥ fundo + 6 dB;
-  - 30 s sem som (e sem risco ativo nem gravação pelo USB) → microfone 3 s desligado
-    (I2S parado, chip em light sleep) e ~1,25 s ligado;
+  - o nível de fundo é aprendido sozinho pela **mediana** de cada segundo (o silêncio mede ~55 dB, o ventilador ~68 dB);
+  - "som" = 4 blocos de 32 ms no segundo ≥ fundo + 6 dB (critério corrigido em 15/10; o antigo, de 1 bloco
+    contra o mínimo, disparava sozinho e a placa nunca dormia);
+  - "interesse" = som + IA com p ≥ 0,2; 30 s sem interesse (com pelo menos 15 s acordada, sem risco ativo
+    nem gravação pelo USB) → microfone 3 s desligado (I2S parado, chip em light sleep) e ~1,25 s ligado;
+  - medido em silêncio: 6,7 mA (teste da versão estável, `docs/testes/energia/registro.md`);
   - som no segundo ligado → volta à escuta contínua, e esse áudio vai para a IA;
   - pior caso: um evento é ouvido até ~3 s depois de começar.
 
-## Fase D: Thread como Sleepy End Device (FEITO no código; `APP_ENABLE_THREAD` ainda 0)
+## Fase D: Thread como Sleepy End Device (FEITO no código; liga com `APP_ENABLE_THREAD 1`, falta medir no laboratório)
 
 - OpenThread como MTD, sem roteador (`CONFIG_OPENTHREAD_MTD`), modo `rx-off-when-idle`.
 - Poll do pai a cada 1 s (`OT_POLL_PERIOD_MS`); o rádio só liga para transmitir e no poll.
