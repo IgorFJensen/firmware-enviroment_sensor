@@ -60,6 +60,12 @@ esp_err_t tinyml_runtime_init(void);
  */
 esp_err_t tinyml_runtime_infer_pcm16(const int16_t *pcm, size_t sample_count);
 
+/**
+ * Esquece as janelas do historico de votos (o estado de risco nao muda).
+ * Chamar so da mesma tarefa que roda tinyml_runtime_infer_pcm16().
+ */
+void tinyml_runtime_reset_history(void);
+
 /** Copia de forma atomica o ultimo resultado disponivel. */
 esp_err_t tinyml_runtime_get_status(tinyml_risk_status_t *out_status);
 

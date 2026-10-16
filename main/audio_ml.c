@@ -1,5 +1,6 @@
 #include "audio_ml.h"
 
+#include <inttypes.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdbool.h>
@@ -19,6 +20,7 @@
 #include "esp_timer.h"
 
 #include "mic_ics43434.h"
+#include "power_test.h"
 #include "tinyml_runtime.h"
 
 static const char *TAG = "AUDIO_ML";
@@ -70,6 +72,9 @@ static const char *TAG = "AUDIO_ML";
  * de fim de linha do console. ~43 KB/s, cabe com folga no USB.
  * Obs.: com o Thread ligado, o CLI do OpenThread tambem le o serial.
  */
+#if APP_POWER_TEST
+#define AUDIO_ML_STREAM              0       /* sem USB no teste de energia */
+#endif
 #ifndef AUDIO_ML_STREAM
 #define AUDIO_ML_STREAM              1
 #endif
@@ -79,15 +84,26 @@ static const char *TAG = "AUDIO_ML";
 
 /*
  * Escuta em ciclos (modo bateria).
- * O nivel de "fundo" e aprendido sozinho (minimo por segundo, sobe devagar e
- * desce rapido): na placa o silencio mede 55-62 dB conforme o ambiente, entao
- * um limiar fixo nao serve. "Som" = pico de um bloco de 32 ms >= fundo + margem.
- * Sem som por AUDIO_DUTY_QUIET_HOLD_S (e sem risco ativo nem gravacao pelo
- * USB), o microfone passa a ficar AUDIO_DUTY_OFF_MS desligado e ~1 s ligado.
- * Com o I2S desligado o chip pode entrar em light sleep. Qualquer som no
- * segundo ligado volta a escuta continua, e esse audio vai para a IA.
- * Pior caso: um evento comeca logo depois de o microfone desligar e e
- * ouvido ~AUDIO_DUTY_OFF_MS depois.
+ *
+ * Fundo: aprendido sozinho a partir da MEDIANA dos blocos de cada segundo
+ * (desce rapido, sobe devagar). Um limiar fixo nao serve: o silencio mede
+ * ~55 dB e o ventilador ~68 dB. Antes o fundo vinha do MINIMO do segundo e
+ * o "som" era o MAIOR bloco >= fundo + 6 dB; so a variacao natural entre
+ * blocos de 32 ms ja da 5-7 dB por segundo, entao todo segundo era "som" e
+ * a escuta em ciclos nunca entrava (teste de energia de 15/10).
+ *
+ * Som: >= AUDIO_LOUD_MIN_BLOCKS blocos (~130 ms) acima de fundo + margem.
+ * Nas gravacoes da placa (13/10): silencio 1 % dos segundos, ventilador 0 %,
+ * canto 81 %, teclado+canto 83 %.
+ *
+ * Interesse: segundo com som E a IA com p >= AUDIO_INTEREST_P (algo com
+ * cara de voz). A escuta continua so se mantem enquanto houver interesse:
+ *   - ciclos -> continua: som (dB) no segundo ligado; a IA nao roda dormindo;
+ *   - continua -> ciclos: AUDIO_DUTY_QUIET_HOLD_S sem interesse, depois de
+ *     pelo menos AUDIO_MIN_CONTINUOUS_S de escuta (votos da IA), sem risco
+ *     ativo e sem gravacao pelo USB.
+ * Nos ciclos o microfone fica AUDIO_DUTY_OFF_MS desligado (light sleep) e
+ * ~1,25 s ligado. Pior caso: um evento e ouvido ~AUDIO_DUTY_OFF_MS depois.
  */
 #ifndef AUDIO_DUTY_ENABLE
 #define AUDIO_DUTY_ENABLE            1
@@ -96,6 +112,9 @@ static const char *TAG = "AUDIO_ML";
 #define AUDIO_DUTY_OFF_MS            3000
 #define AUDIO_DUTY_WARMUP_CHUNKS     8       /* ~256 ms descartados ao religar o microfone */
 #define AUDIO_LOUD_MARGIN_DB         6.0f
+#define AUDIO_LOUD_MIN_BLOCKS        4       /* blocos acima da margem no segundo */
+#define AUDIO_INTEREST_P             0.20f   /* IA: "parece voz", bem abaixo do alarme */
+#define AUDIO_MIN_CONTINUOUS_S       15      /* ~15 inferencias depois de acordar */
 #define AUDIO_LEVEL_CHUNKS           31      /* ~1 s de blocos por avaliacao */
 #define AUDIO_FLOOR_FALL             0.30f   /* fundo desce rapido...        */
 #define AUDIO_FLOOR_RISE             0.02f   /* ...e sobe devagar (~50 s)    */
@@ -107,8 +126,19 @@ static volatile float s_latest_mic_db = 0.0f;
 
 /* Escuta em ciclos */
 static volatile bool s_duty_mode = false;
+/* Teste de energia (audio_ml_set_power_test); no produto ficam sempre true. */
+static volatile bool s_mic_wanted = true;
+static volatile bool s_infer_wanted = true;
+static volatile bool s_duty_allowed = true;
+/* audio_ml_config_t.level_log: LVL,uptime_ms,fundo,mediana,4o_maior,som,ciclos */
+static bool s_level_log = false;
 static float s_floor_db = 0.0f;              /* 0 = ainda nao medido */
-static int64_t s_last_loud_us = 0;
+static volatile int64_t s_last_loud_us = 0;
+static volatile int64_t s_last_interest_us = 0;
+static int64_t s_continuous_since_us = 0;
+/* Ao dormir: o historico de votos e zerado antes da proxima inferencia, para
+ * janelas de antes do sono nao somarem votos com as de depois. */
+static volatile bool s_history_reset_req = false;
 
 /* CPU no maximo durante a inferencia (com PM, fora dela a CPU baixa o clock). */
 static esp_pm_lock_handle_t s_infer_pm_lock = NULL;
@@ -279,6 +309,9 @@ static void risk_led_init(void)
 
 static void risk_led_update(void)
 {
+#if APP_POWER_TEST
+    return;   /* GPIO15 e o marcador de fase do teste de energia */
+#endif
     tinyml_risk_status_t status = {0};
 
     esp_err_t err =
@@ -427,7 +460,7 @@ static void audio_infer_task(void *arg)
             (((received_windows - 1U) %
               AUDIO_ML_INFERENCE_DIVIDER) == 0U);
 
-        if (!should_run_inference) {
+        if (!should_run_inference || !s_infer_wanted) {
             ++s_skipped_windows;
 
             xQueueSend(
@@ -437,6 +470,11 @@ static void audio_infer_task(void *arg)
 
             vTaskDelay(pdMS_TO_TICKS(20));
             continue;
+        }
+
+        if (s_history_reset_req) {
+            s_history_reset_req = false;
+            tinyml_runtime_reset_history();
         }
 
         if (s_infer_pm_lock != NULL) {
@@ -463,6 +501,14 @@ static void audio_infer_task(void *arg)
              * o estado temporal de risco.
              */
             risk_led_update();
+
+            /* Interesse: a IA achou algo com cara de voz num trecho com som. */
+            tinyml_risk_status_t st = {0};
+            if (tinyml_runtime_get_status(&st) == ESP_OK &&
+                st.probability >= AUDIO_INTEREST_P &&
+                (esp_timer_get_time() - s_last_loud_us) <= 2000000LL) {
+                s_last_interest_us = esp_timer_get_time();
+            }
 
             /*
              * Avisa imediatamente a task de alerta quando o estado muda.
@@ -630,19 +676,49 @@ static void audio_stream_cmd_task(void *arg)
 /*
  * Avalia ~1 s de blocos: atualiza o fundo e diz se houve som acima dele.
  */
-static bool level_second_done(float sec_min_db, float sec_max_db)
+static bool level_second_done(float *db, int n)
 {
-    if (s_floor_db <= 0.0f) {
-        s_floor_db = sec_min_db;
-    } else {
-        const float k = (sec_min_db < s_floor_db) ? AUDIO_FLOOR_FALL : AUDIO_FLOOR_RISE;
-        s_floor_db += k * (sec_min_db - s_floor_db);
+    for (int i = 1; i < n; ++i) {               /* insercao: n = 31 */
+        const float v = db[i];
+        int j = i - 1;
+        while (j >= 0 && db[j] > v) {
+            db[j + 1] = db[j];
+            --j;
+        }
+        db[j + 1] = v;
     }
-    const bool loud = sec_max_db >= s_floor_db + AUDIO_LOUD_MARGIN_DB;
+    const float median = db[n / 2];
+    const float kth = db[n - AUDIO_LOUD_MIN_BLOCKS];
+
+    if (s_floor_db <= 0.0f) {
+        s_floor_db = median;
+    } else {
+        const float k = (median < s_floor_db) ? AUDIO_FLOOR_FALL : AUDIO_FLOOR_RISE;
+        s_floor_db += k * (median - s_floor_db);
+    }
+    const bool loud = kth >= s_floor_db + AUDIO_LOUD_MARGIN_DB;
     if (loud) {
         s_last_loud_us = esp_timer_get_time();
     }
+    if (s_level_log) {
+        printf("LVL,%" PRIu64 ",%.1f,%.1f,%.1f,%d,%d\n", (uint64_t)(esp_timer_get_time() / 1000LL),
+               (double)s_floor_db, (double)median, (double)kth, loud ? 1 : 0, s_duty_mode ? 1 : 0);
+    }
     return loud;
+}
+
+/* Escuta continua comeca (boot, som no segundo ligado, risco, gravacao). */
+static void continuous_start(void)
+{
+    s_duty_mode = false;
+    s_continuous_since_us = esp_timer_get_time();
+}
+
+static bool no_interest_for_hold(void)
+{
+    const int64_t now = esp_timer_get_time();
+    return (now - s_continuous_since_us) >= (int64_t)AUDIO_MIN_CONTINUOUS_S * 1000000LL &&
+           (now - s_last_interest_us) >= (int64_t)AUDIO_DUTY_QUIET_HOLD_S * 1000000LL;
 }
 
 /*
@@ -709,17 +785,16 @@ static void audio_capture_task(void *arg)
     esp_task_wdt_add(NULL);
 
     int level_chunks = 0;
-    float sec_min_db = 1000.0f;
-    float sec_max_db = -1000.0f;
-    s_last_loud_us = esp_timer_get_time();
+    float sec_db[AUDIO_LEVEL_CHUNKS];
+    continuous_start();
+    bool mic_running = true;
 
     while (1) {
         esp_task_wdt_reset();
 
-        if (s_duty_mode && (STREAM_ACTIVE() || s_last_notified_risk)) {
-            s_duty_mode = false;
-            s_last_loud_us = esp_timer_get_time();
-            ESP_LOGI(TAG, "Escuta continua (gravacao/risco)");
+        if (s_duty_mode && (STREAM_ACTIVE() || s_last_notified_risk || !s_duty_allowed)) {
+            continuous_start();
+            ESP_LOGI(TAG, "Escuta continua (gravacao/risco/teste)");
         }
 
         if (s_pause_requested) {
@@ -734,6 +809,29 @@ static void audio_capture_task(void *arg)
 
             s_capture_paused = false;
             continue;
+        }
+
+        /* Teste de energia: microfone parado enquanto a fase pedir. */
+        if (!s_mic_wanted) {
+            if (mic_running) {
+                mic_ics43434_set_enabled(false);
+                mic_running = false;
+                window_fill = 0;
+            }
+            esp_task_wdt_reset();
+            vTaskDelay(pdMS_TO_TICKS(250));
+            continue;
+        }
+        if (!mic_running) {
+            mic_ics43434_set_enabled(true);
+            mic_running = true;
+            for (int i = 0; i < AUDIO_DUTY_WARMUP_CHUNKS; ++i) {
+                if (read_exact_i2s(raw_buffer, AUDIO_ML_CHUNK_SAMPLES) != ESP_OK) {
+                    break;
+                }
+            }
+            level_chunks = 0;
+            continuous_start();
         }
 
         esp_err_t err = read_exact_i2s(
@@ -754,30 +852,25 @@ static void audio_capture_task(void *arg)
             raw_buffer,
             AUDIO_ML_CHUNK_SAMPLES);
 
-        {
-            const float db = s_latest_mic_db;
-            if (db < sec_min_db) sec_min_db = db;
-            if (db > sec_max_db) sec_max_db = db;
-        }
+        sec_db[level_chunks] = s_latest_mic_db;
         if (++level_chunks >= AUDIO_LEVEL_CHUNKS) {
-            const bool loud = level_second_done(sec_min_db, sec_max_db);
+            const bool loud = level_second_done(sec_db, AUDIO_LEVEL_CHUNKS);
             level_chunks = 0;
-            sec_min_db = 1000.0f;
-            sec_max_db = -1000.0f;
 
 #if AUDIO_DUTY_ENABLE
             if (s_duty_mode && loud) {
                 /* Som no segundo ligado: volta a escuta continua e este
                  * audio segue para a IA. */
-                s_duty_mode = false;
+                continuous_start();
                 ESP_LOGI(TAG, "Escuta continua (som acima do fundo %.1f dB)", (double)s_floor_db);
-            } else if (s_duty_mode ||
-                       (!s_pause_requested && !STREAM_ACTIVE() && !s_last_notified_risk &&
-                        (esp_timer_get_time() - s_last_loud_us) >=
-                            (int64_t)AUDIO_DUTY_QUIET_HOLD_S * 1000000LL)) {
+            } else if (s_duty_allowed &&
+                       (s_duty_mode ||
+                        (!s_pause_requested && !STREAM_ACTIVE() && !s_last_notified_risk &&
+                         no_interest_for_hold()))) {
                 if (!s_duty_mode) {
                     s_duty_mode = true;
-                    ESP_LOGI(TAG, "Escuta em ciclos (fundo %.1f dB, %d s sem som)",
+                    s_history_reset_req = true;
+                    ESP_LOGI(TAG, "Escuta em ciclos (fundo %.1f dB, %d s sem voz/som)",
                              (double)s_floor_db, AUDIO_DUTY_QUIET_HOLD_S);
                 }
                 /* Segundo silencioso: descarta a janela parcial (sem IA) e
@@ -874,7 +967,7 @@ static void audio_capture_task(void *arg)
     }
 }
 
-esp_err_t audio_ml_start(void)
+esp_err_t audio_ml_start(const audio_ml_config_t *config)
 {
     if (s_capture_task_handle != NULL ||
         s_infer_task_handle != NULL) {
@@ -882,6 +975,11 @@ esp_err_t audio_ml_start(void)
     }
 
     risk_led_init();
+
+    if (config != NULL) {
+        s_duty_allowed = config->duty_cycle;
+        s_level_log = config->level_log;
+    }
 
     s_pause_requested = false;
     s_capture_paused = false;
@@ -1013,8 +1111,9 @@ esp_err_t audio_ml_start(void)
     }
 
 #if AUDIO_ML_STREAM
-    s_stream_queue = xQueueCreate(AUDIO_ML_STREAM_QUEUE_LEN, sizeof(stream_chunk_t));
-    if (s_stream_queue == NULL ||
+    if (config == NULL || !config->usb_recording) {
+        ESP_LOGI(TAG, "Gravacao de audio pelo USB desligada");
+    } else if ((s_stream_queue = xQueueCreate(AUDIO_ML_STREAM_QUEUE_LEN, sizeof(stream_chunk_t))) == NULL ||
         xTaskCreate(audio_stream_task, "audio_stream", AUDIO_ML_STREAM_STACK,
                     NULL, AUDIO_ML_STREAM_PRIORITY, NULL) != pdPASS ||
         xTaskCreate(audio_stream_cmd_task, "audio_cmd", 4096,
@@ -1034,6 +1133,13 @@ esp_err_t audio_ml_start(void)
         AUDIO_ML_INFERENCE_DIVIDER);
 
     return ESP_OK;
+}
+
+void audio_ml_set_power_test(bool mic, bool inference, bool duty)
+{
+    s_duty_allowed = duty;
+    s_infer_wanted = inference;
+    s_mic_wanted = mic;
 }
 
 static void release_pause_ref(void)

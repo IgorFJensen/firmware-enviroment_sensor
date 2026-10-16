@@ -40,6 +40,7 @@
 #include "env_limits.h"
 #include "esp_timer.h"
 #include "esp_task_wdt.h"
+#include "power_profile.h"
 
 static const char *TAG = "SENSOR_TASK";
 
@@ -158,6 +159,12 @@ static int buffer_count = 0;
 static burst_hist_t burst_buffer[BURST_CIRCULAR_SIZE];
 static int burst_buffer_head = 0;
 static int burst_buffer_count = 0;
+/* Amostras por burst: 20 (10 s) no perfil padrao, ULP_SENSOR_SAMPLES no ULP. */
+static int s_burst_n = BURST_SAMPLES;
+/* Modo produto (sensor_task_start com economy = true). */
+static bool s_economy = false;
+/* ULP: hora da proxima leitura (esp_timer); 0 = ler ja. */
+static int64_t s_ulp_next_us = 0;
 
 // SGP41: escrito pela sgp_task, lido pela tarefa de sensores.
 static bool s_sgp41_ready = false;
@@ -177,6 +184,8 @@ static void sgp_times_get(int64_t *last_us, int64_t *first_us)
 }
 static volatile uint32_t s_sgp_ok_count = 0;
 /* Compensacao do SGP41: UR/T locais do SHT40 (sem offset), da tarefa de sensores. */
+static volatile bool s_sensors_enabled = true;   /* teste de energia */
+static volatile bool s_sensors_idle = false;
 static volatile float s_comp_rh = 50.0f;
 static volatile float s_comp_t = 25.0f;
 static uint32_t s_mqtt_cycle_number = 0;
@@ -189,7 +198,8 @@ static void execute_short_burst(int burst_index, int total_repeats, burst_hist_t
 static void push_burst_to_history(const burst_hist_t *new_burst);
 static void evaluate_flags(const burst_hist_t *mean, env_flags_t *f);
 static void print_burst_report(const burst_hist_t *mean, const env_flags_t *f, int burst_index, int total_bursts);
-static void publish_burst_mean(const burst_hist_t *mean, const env_flags_t *f, int burst_index, int total_bursts);
+static bool publish_burst_mean(const burst_hist_t *mean, const env_flags_t *f, int burst_index, int total_bursts,
+                               int age_s);
 static void process_long_cycle(const float *sums);
 
 // --- HELPERS ---
@@ -261,6 +271,10 @@ static void sgp_task(void *arg)
 
     while (1) {
         esp_task_wdt_reset();
+        if (!s_sensors_enabled) {
+            vTaskDelayUntil(&next, pdMS_TO_TICKS(SGP_PERIOD_MS));
+            continue;
+        }
 
         /* Mesmo portao da tarefa de sensores: sem I2C durante o envio de um alerta. */
         risk_alert_sensor_gate_enter();
@@ -286,6 +300,89 @@ static void sgp_task(void *arg)
 
 // --- MAIN TASK LOOP ---
 
+/*
+ * Lote do ULP: cada leitura entra no buffer (RAM; o light sleep a mantem) e o
+ * lote so e enviado com ULP_BATCH_SEND leituras: o radio liga uma vez para
+ * varias mensagens. Se o envio falhar, as leituras ficam para a proxima vez;
+ * com o buffer cheio (ULP_BATCH_MAX) a mais antiga e descartada.
+ */
+typedef struct {
+    burst_hist_t m;
+    env_flags_t f;
+    int64_t t_us;               /* esp_timer_get_time() da leitura */
+} ulp_reading_t;
+
+static ulp_reading_t s_batch[ULP_BATCH_MAX];
+static int s_batch_count = 0;
+
+static void ulp_batch_add(const burst_hist_t *m, const env_flags_t *f)
+{
+    if (s_batch_count == ULP_BATCH_MAX) {
+        memmove(&s_batch[0], &s_batch[1], (ULP_BATCH_MAX - 1) * sizeof(s_batch[0]));
+        --s_batch_count;
+        printf(C_YEL "  LOTE: buffer cheio, leitura mais antiga descartada" C_RST "\n");
+    }
+    s_batch[s_batch_count].m = *m;
+    s_batch[s_batch_count].f = *f;
+    s_batch[s_batch_count].t_us = esp_timer_get_time();
+    ++s_batch_count;
+}
+
+static void ulp_batch_send(void)
+{
+    if (s_batch_count < ULP_BATCH_SEND) {
+        printf(C_DIM "  LOTE: %d/%d leituras guardadas" C_RST "\n", s_batch_count, ULP_BATCH_SEND);
+        return;
+    }
+    const int64_t now = esp_timer_get_time();
+    int sent = 0;
+    while (sent < s_batch_count) {
+        const ulp_reading_t *r = &s_batch[sent];
+        const int age_s = (int)((now - r->t_us) / 1000000LL);
+        if (!publish_burst_mean(&r->m, &r->f, sent + 1, s_batch_count, age_s)) {
+            break;
+        }
+        ++sent;
+        esp_task_wdt_reset();
+    }
+    if (sent > 0) {
+        memmove(&s_batch[0], &s_batch[sent], (size_t)(s_batch_count - sent) * sizeof(s_batch[0]));
+        s_batch_count -= sent;
+    }
+    printf("  LOTE: %d enviada(s), %d pendente(s)\n", sent, s_batch_count);
+}
+
+/*
+ * Perfil ULP: um burst curto (ULP_SENSOR_SAMPLES a 2 Hz) a cada
+ * ULP_SENSOR_PERIOD_S. Entre as leituras a tarefa fica parada e marca
+ * s_sensors_idle (usado pelo teste de energia).
+ */
+static void ulp_sensor_loop(void)
+{
+    s_burst_n = ULP_SENSOR_SAMPLES;
+    while (1) {
+        while (!s_sensors_enabled || !sensor_task_ulp_due()) {
+            s_sensors_idle = true;
+            esp_task_wdt_reset();
+            const int64_t left_ms = (s_ulp_next_us - esp_timer_get_time()) / 1000LL;
+            vTaskDelay(pdMS_TO_TICKS(left_ms > 2000 ? 2000 : (left_ms < 100 ? 100 : left_ms)));
+        }
+        s_sensors_idle = false;
+        s_ulp_next_us = esp_timer_get_time() + (int64_t)ULP_SENSOR_PERIOD_S * 1000000LL;
+
+        burst_hist_t m;
+        env_flags_t flags;
+        execute_short_burst(1, 1, &m);
+        push_burst_to_history(&m);
+        evaluate_flags(&m, &flags);
+        print_burst_report(&m, &flags, 1, 1);
+        ulp_batch_add(&m, &flags);
+        esp_task_wdt_reset();
+        ulp_batch_send();
+        esp_task_wdt_reset();
+    }
+}
+
 static void sensor_loop_task(void *pvParameters)
 {
     i2c_master_bus_handle_t bus_handle = (i2c_master_bus_handle_t)pvParameters;
@@ -306,6 +403,10 @@ static void sensor_loop_task(void *pvParameters)
      */
     esp_task_wdt_add(NULL);
 
+    if (s_economy) {
+        ulp_sensor_loop();
+    }
+
     while (1) {
         /* temp, humid, press, lux, mic, voc, nox, f1..f8, clear, nir */
         float sums[17] = {0};
@@ -314,6 +415,14 @@ static void sensor_loop_task(void *pvParameters)
         for (int base_i = 0; base_i < BASE_REPEAT; ++base_i) {
             burst_hist_t m;
             env_flags_t flags;
+
+            /* Teste de energia: sem leituras ate a fase religar os sensores. */
+            while (!s_sensors_enabled) {
+                s_sensors_idle = true;
+                esp_task_wdt_reset();
+                vTaskDelay(pdMS_TO_TICKS(200));
+            }
+            s_sensors_idle = false;
 
             // 1. 10 s de amostragem
             execute_short_burst(base_i + 1, BASE_REPEAT, &m);
@@ -329,7 +438,7 @@ static void sensor_loop_task(void *pvParameters)
              * forma que nenhuma nova transacao I2C comece durante o envio.
              */
             esp_task_wdt_reset();
-            publish_burst_mean(&m, &flags, base_i + 1, BASE_REPEAT);
+            publish_burst_mean(&m, &flags, base_i + 1, BASE_REPEAT, 0);
             esp_task_wdt_reset();
 
             // 3. Acumula para o ciclo longo (ignorando bursts sem dado)
@@ -437,17 +546,20 @@ static void execute_short_burst(int burst_index, int total_repeats, burst_hist_t
     float b_f[10][BURST_SAMPLES];   /* f1..f8, clear, nir */
 
     bool as_sat = false, veml_sat = false;
+    const int n = s_burst_n;
+    /* F1..F8 em cada amostra: sempre no modo coleta; no produto so com a macro. */
+    const bool spectral = TERM_PRINT_SPECTRAL_SAMPLE || !s_economy;
 
-    printf("\n" C_BLD "BURST %d/%d" C_RST C_DIM "  (20 amostras, 10 s)" C_RST "\n",
-           burst_index, total_repeats);
+    printf("\n" C_BLD "BURST %d/%d" C_RST C_DIM "  (%d amostras, %.1f s)" C_RST "\n",
+           burst_index, total_repeats, n, n * SAMPLE_INTERVAL_MS / 1000.0);
 #if TERM_PRINT_EACH_SAMPLE
     printf(C_DIM "  #  | T(C)  | UR(%%) | T_dps | P(hPa)  |  Lux    | dB   | VOC | NOx | CLR    NIR%s" C_RST "\n",
-           TERM_PRINT_SPECTRAL_SAMPLE ? "  | F1..F8" : "");
+           spectral ? "  | F1..F8" : "");
 #endif
 
     TickType_t next_sample_tick = xTaskGetTickCount();
 
-    for (int s = 0; s < BURST_SAMPLES; ++s) {
+    for (int s = 0; s < n; ++s) {
         esp_task_wdt_reset();
         float t_dps = 0.0f, press = 0.0f;
         uint16_t als_raw = 0;
@@ -508,7 +620,7 @@ static void execute_short_burst(int burst_index, int total_repeats, burst_hist_t
          * linha "AI," da inferencia caia no meio e o monitor perdia a amostra. */
         char a[12], b[12], c[12], d[12], e[12], f[12];
         char line[192];
-        int n = snprintf(line, sizeof line, "  %02d | %5s | %5s | %5s | %7s | %7s | %4.1f | %3s | --- | %5.0f %5.0f",
+        int len = snprintf(line, sizeof line, "  %02d | %5s | %5s | %5s | %7s | %7s | %4.1f | %3s | --- | %5.0f %5.0f",
                s + 1,
                fmt_val(a, sizeof a, b_temp[s], "%5.2f"),
                fmt_val(b, sizeof b, b_hum[s], "%5.1f"),
@@ -518,48 +630,46 @@ static void execute_short_burst(int burst_index, int total_repeats, burst_hist_t
                current_db, fmt_val(f, sizeof f, b_voc[s], "%3.0f"),
                is_valid(b_f[8][s]) ? b_f[8][s] : 0.0f,
                is_valid(b_f[9][s]) ? b_f[9][s] : 0.0f);
-#if TERM_PRINT_SPECTRAL_SAMPLE
-        if (n > 0 && n < (int)sizeof line) {
-            n += snprintf(line + n, sizeof line - n, "  | %.0f %.0f %.0f %.0f %.0f %.0f %.0f %.0f",
+        if (spectral && len > 0 && len < (int)sizeof line) {
+            len += snprintf(line + len, sizeof line - len, "  | %.0f %.0f %.0f %.0f %.0f %.0f %.0f %.0f",
                           b_f[0][s], b_f[1][s], b_f[2][s], b_f[3][s], b_f[4][s], b_f[5][s], b_f[6][s], b_f[7][s]);
         }
-#endif
-        (void)n;
+        (void)len;
         printf("%s\n", line);
 #endif
 
         vTaskDelayUntil(&next_sample_tick, pdMS_TO_TICKS(SAMPLE_INTERVAL_MS));
     }
 
-    out->temp      = mean_or_invalid(b_temp, BURST_SAMPLES);
-    out->humid     = mean_or_invalid(b_hum, BURST_SAMPLES);
-    out->temp_raw  = mean_or_invalid(b_temp_raw, BURST_SAMPLES);
-    out->humid_raw = mean_or_invalid(b_hum_raw, BURST_SAMPLES);
-    out->temp_dps  = mean_or_invalid(b_temp_dps, BURST_SAMPLES);
-    out->press     = mean_or_invalid(b_press, BURST_SAMPLES);
-    out->lux       = mean_or_invalid(b_lux, BURST_SAMPLES);
-    out->mic_db    = stats_mean_f(b_mic, BURST_SAMPLES, INVALID_F);
-    out->voc       = mean_or_invalid(b_voc, BURST_SAMPLES);
-    out->nox       = mean_or_invalid(b_nox, BURST_SAMPLES);
-    out->f1    = mean_or_invalid(b_f[0], BURST_SAMPLES);
-    out->f2    = mean_or_invalid(b_f[1], BURST_SAMPLES);
-    out->f3    = mean_or_invalid(b_f[2], BURST_SAMPLES);
-    out->f4    = mean_or_invalid(b_f[3], BURST_SAMPLES);
-    out->f5    = mean_or_invalid(b_f[4], BURST_SAMPLES);
-    out->f6    = mean_or_invalid(b_f[5], BURST_SAMPLES);
-    out->f7    = mean_or_invalid(b_f[6], BURST_SAMPLES);
-    out->f8    = mean_or_invalid(b_f[7], BURST_SAMPLES);
-    out->clear = mean_or_invalid(b_f[8], BURST_SAMPLES);
-    out->nir   = mean_or_invalid(b_f[9], BURST_SAMPLES);
-    out->n_sht  = (uint8_t)stats_count_valid_f(b_temp, BURST_SAMPLES, INVALID_F);
-    out->n_dps  = (uint8_t)stats_count_valid_f(b_press, BURST_SAMPLES, INVALID_F);
-    out->n_veml = (uint8_t)stats_count_valid_f(b_lux, BURST_SAMPLES, INVALID_F);
-    out->n_as   = (uint8_t)stats_count_valid_f(b_f[8], BURST_SAMPLES, INVALID_F);
+    out->temp      = mean_or_invalid(b_temp, n);
+    out->humid     = mean_or_invalid(b_hum, n);
+    out->temp_raw  = mean_or_invalid(b_temp_raw, n);
+    out->humid_raw = mean_or_invalid(b_hum_raw, n);
+    out->temp_dps  = mean_or_invalid(b_temp_dps, n);
+    out->press     = mean_or_invalid(b_press, n);
+    out->lux       = mean_or_invalid(b_lux, n);
+    out->mic_db    = stats_mean_f(b_mic, n, INVALID_F);
+    out->voc       = mean_or_invalid(b_voc, n);
+    out->nox       = mean_or_invalid(b_nox, n);
+    out->f1    = mean_or_invalid(b_f[0], n);
+    out->f2    = mean_or_invalid(b_f[1], n);
+    out->f3    = mean_or_invalid(b_f[2], n);
+    out->f4    = mean_or_invalid(b_f[3], n);
+    out->f5    = mean_or_invalid(b_f[4], n);
+    out->f6    = mean_or_invalid(b_f[5], n);
+    out->f7    = mean_or_invalid(b_f[6], n);
+    out->f8    = mean_or_invalid(b_f[7], n);
+    out->clear = mean_or_invalid(b_f[8], n);
+    out->nir   = mean_or_invalid(b_f[9], n);
+    out->n_sht  = (uint8_t)stats_count_valid_f(b_temp, n, INVALID_F);
+    out->n_dps  = (uint8_t)stats_count_valid_f(b_press, n, INVALID_F);
+    out->n_veml = (uint8_t)stats_count_valid_f(b_lux, n, INVALID_F);
+    out->n_as   = (uint8_t)stats_count_valid_f(b_f[8], n, INVALID_F);
     out->as_saturated   = as_sat;
     out->veml_saturated = veml_sat;
     out->timestamp = (uint32_t)time(NULL);
-    out->temp_variance     = stats_variance_f(b_temp, BURST_SAMPLES, INVALID_F);
-    out->humidity_variance = stats_variance_f(b_hum, BURST_SAMPLES, INVALID_F);
+    out->temp_variance     = stats_variance_f(b_temp, n, INVALID_F);
+    out->humidity_variance = stats_variance_f(b_hum, n, INVALID_F);
 }
 
 static void push_burst_to_history(const burst_hist_t *new_burst)
@@ -677,8 +787,8 @@ static void print_burst_report(const burst_hist_t *m, const env_flags_t *f, int 
     }
 
     printf(C_DIM "  Leituras ok: SHT40 %u/%d  DPS368 %u/%d  VEML %u/%d  AS7341 %u/%d  SGP41 %s" C_RST "\n",
-           m->n_sht, BURST_SAMPLES, m->n_dps, BURST_SAMPLES, m->n_veml, BURST_SAMPLES,
-           m->n_as, BURST_SAMPLES,
+           m->n_sht, s_burst_n, m->n_dps, s_burst_n, m->n_veml, s_burst_n,
+           m->n_as, s_burst_n,
            !s_sgp41_ready ? "falha" : (f->gas_ready ? "pronto" : "aquecendo"));
 
     /* Historico compacto */
@@ -720,14 +830,16 @@ static void print_burst_report(const burst_hist_t *m, const env_flags_t *f, int 
     printf(C_CYN LINE_EQ C_RST "\n");
 }
 
-static void publish_burst_mean(
+/* true = confirmado pelo broker (QoS 1). age_s = idade da leitura (lote do ULP). */
+static bool publish_burst_mean(
     const burst_hist_t *m,
     const env_flags_t *f,
     int burst_index,
-    int total_bursts)
+    int total_bursts,
+    int age_s)
 {
     if (m == NULL || f == NULL) {
-        return;
+        return false;
     }
 
     ++s_mqtt_cycle_number;
@@ -747,6 +859,7 @@ static void publish_burst_mean(
         "\"total_bursts\":%d,"
         "\"samples\":%d,"
         "\"uptime_ms\":%" PRIu64 ","
+        "\"age_s\":%d,"
         "\"temperature_c\":%s,"
         "\"humidity_pct\":%s,"
         "\"temperature_raw_c\":%s,"
@@ -783,8 +896,9 @@ static void publish_burst_mean(
         s_mqtt_cycle_number,
         burst_index,
         total_bursts,
-        BURST_SAMPLES,
+        s_burst_n,
         (uint64_t)(esp_timer_get_time() / 1000LL),
+        age_s,
         JNUM(t_s, m->temp, "%.2f"),
         JNUM(h_s, m->humid, "%.2f"),
         JNUM(tr_s, m->temp_raw, "%.2f"),
@@ -822,13 +936,13 @@ static void publish_burst_mean(
 
     if (len < 0 || (size_t)len >= sizeof(payload)) {
         ESP_LOGE(TAG, "Payload MQTT excedeu o buffer de %u bytes", (unsigned)sizeof(payload));
-        return;
+        return false;
     }
 
     if (!mqtt_is_connected()) {
         printf(C_YEL "  MQTT: desconectado, ciclo %" PRIu32 " nao enviado" C_RST "\n",
                s_mqtt_cycle_number);
-        return;
+        return false;
     }
 
     ESP_LOGD(TAG, "Pausando sensores e audio para envio; ciclo=%" PRIu32, s_mqtt_cycle_number);
@@ -837,7 +951,7 @@ static void publish_burst_mean(
     if (pause_err != ESP_OK) {
         printf(C_YEL "  MQTT: envio cancelado (audio nao pausou: %s)" C_RST "\n",
                esp_err_to_name(pause_err));
-        return;
+        return false;
     }
 
     /* Janela silenciosa depois da ultima transacao de sensor. */
@@ -860,6 +974,7 @@ static void publish_burst_mean(
     /* Margem para o radio encerrar os ultimos pacotes antes das leituras. */
     vTaskDelay(pdMS_TO_TICKS(MQTT_POST_TX_GUARD_MS));
     audio_ml_resume();
+    return err == ESP_OK;
 }
 
 static void process_long_cycle(const float *avg)
@@ -898,8 +1013,24 @@ static void process_long_cycle(const float *avg)
     printf(C_CYN LINE_EQ C_RST "\n");
 }
 
-esp_err_t sensor_task_start(i2c_master_bus_handle_t bus_handle)
+void sensor_task_set_enabled(bool enabled)
 {
+    s_sensors_enabled = enabled;
+}
+
+bool sensor_task_is_idle(void)
+{
+    return s_sensors_idle;
+}
+
+bool sensor_task_ulp_due(void)
+{
+    return esp_timer_get_time() >= s_ulp_next_us;
+}
+
+esp_err_t sensor_task_start(i2c_master_bus_handle_t bus_handle, bool economy)
+{
+    s_economy = economy;
     BaseType_t res = xTaskCreate(sensor_loop_task, "sensor_task", SENSOR_TASK_STACK_SIZE, bus_handle, SENSOR_TASK_PRIORITY, NULL);
     return (res == pdPASS) ? ESP_OK : ESP_FAIL;
 }

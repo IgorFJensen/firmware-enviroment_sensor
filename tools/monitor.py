@@ -6,9 +6,12 @@ Abre a porta serial UMA vez e, ao mesmo tempo:
   1. repete no terminal tudo o que o ESP imprime (como o idf.py monitor);
   2. salva o log completo em logs/sessao_<data>.txt, com a hora do PC em cada linha;
   3. salva as linhas da IA em docs/testes-ia/ai_<data>.csv (mesmo formato do ai_plot.py);
-  4. mostra dois graficos ao vivo:
+  4. mostra tres graficos ao vivo:
        - IA de audio: probabilidade, votos e nivel sonoro (igual ao ai_plot.py);
-       - sensores: temperatura (SHT40 e DPS368), umidade, VOC, luz e pressao.
+       - sensores: temperatura (SHT40 e DPS368), umidade, VOC, luz e pressao;
+       - espectro (AS7341): ultima leitura por comprimento de onda e a forma do
+         espectro ao longo do tempo (precisa do F1..F8 em cada amostra: modo
+         COLETA, ou TERM_PRINT_SPECTRAL_SAMPLE 1 no modo PRODUTO).
 
 Uso (feche o idf.py monitor antes; a porta so pode ser aberta por um programa):
   python3 tools/monitor.py --port /dev/ttyACM0
@@ -55,10 +58,16 @@ def read_port_forever(port, baud):
                 time.sleep(0.2)
                 yield None
 
-# Linha de amostra do burst:
-#   "  01 | 29.48 |  65.7 | 29.24 | 1009.58 |    13.2 | 65.2 |   0 | --- |    51     5"
+# Linha de amostra do burst (o F1..F8 no fim e opcional):
+#   "  01 | 29.48 |  65.7 | 29.24 | 1009.58 |    13.2 | 65.2 |   0 | --- |    51     5  | 9 56 60 94 124 110 105 62"
 NUM = r"\s*(-?[\d.]+|---)\s*"
-SAMPLE = re.compile(r"^\s*(\d{2}) \|" + r"\|".join([NUM] * 8) + r"\|\s*(\d+)\s+(\d+)")
+SAMPLE = re.compile(r"^\s*(\d{2}) \|" + r"\|".join([NUM] * 8) + r"\|\s*(\d+)\s+(\d+)"
+                    r"(?:\s*\|\s*((?:-?\d+\s*){8}))?")
+
+# Canais do AS7341: nome e comprimento de onda central (nm)
+BANDS = (("F1", 415), ("F2", 445), ("F3", 480), ("F4", 515), ("F5", 555),
+         ("F6", 590), ("F7", 630), ("F8", 680))
+SPEC_KEYS = tuple(b.lower() for b, _ in BANDS)
 
 
 def num(s):
@@ -80,8 +89,12 @@ class Sensors:
             return False
         g = m.groups()
         r = {"t_s": time.time() - self.t_start}
-        for k, v in zip(self.KEYS, g[1:]):
+        for k, v in zip(self.KEYS, g[1:11]):
             r[k] = num(v)
+        spec = g[11].split() if g[11] else []
+        for i, k in enumerate(SPEC_KEYS):
+            v = float(spec[i]) if i < len(spec) else NAN
+            r[k] = v if v >= 0 else NAN         # -9999 = leitura invalida
         self.rows.append(r)
         return True
 
@@ -139,6 +152,70 @@ class SensorPlot:
             f"{f(last['lux'], '%.1f')} lx  {f(last['p_hpa'], '%.2f')} hPa  amostras={len(s.rows)}", fontsize=9)
 
 
+# Rampa sequencial de um tom (azul, claro -> escuro) para o mapa de calor.
+SEQ_BLUE = ("#cde2fb", "#9ec5f4", "#6da7ec", "#3987e5", "#256abf", "#184f95", "#0d366b")
+BAR_BLUE = "#2a78d6"
+
+
+class SpectrumPlot:
+    """Espectro do AS7341: ultima amostra em barras (contagens por banda) e,
+    embaixo, a forma do espectro no tempo (fracao de cada banda no total de
+    F1..F8, para a mudanca de cor da luz nao se misturar com a de brilho)."""
+
+    def __init__(self, plt):
+        from matplotlib.colors import LinearSegmentedColormap
+        self.fig, (self.ax_bar, self.ax_map) = plt.subplots(
+            2, 1, figsize=(10, 7), gridspec_kw={"height_ratios": [1, 1.3]})
+        self.fig.suptitle("EnvSens - espectro (AS7341)")
+        self.x = list(range(len(BANDS)))
+        self.labels = [f"{b}\n{nm} nm" for b, nm in BANDS]
+        self.bars = self.ax_bar.bar(self.x, [0] * len(BANDS), width=0.7, color=BAR_BLUE)
+        self.ax_bar.set_xticks(self.x, self.labels, fontsize=8)
+        self.ax_bar.set_ylabel("contagens")
+        self.ax_bar.grid(axis="y", alpha=0.3)
+        self.ax_bar.spines[["top", "right"]].set_visible(False)
+        self.texts = [self.ax_bar.text(i, 0, "", ha="center", va="bottom", fontsize=8) for i in self.x]
+        self.cmap = LinearSegmentedColormap.from_list("seq_blue", SEQ_BLUE)
+        self.img = None
+        self.ax_map.set_yticks(self.x, [f"{b} {nm}" for b, nm in BANDS], fontsize=8)
+        self.ax_map.set_xlabel("tempo (s)")
+        self.ax_map.set_title("forma do espectro (fracao de cada banda em F1..F8)", fontsize=9)
+
+    def update(self, s, x_min=None, x_max=None):
+        rows = [r for r in s.rows if (x_min is None or r["t_s"] >= x_min) and r["f1"] == r["f1"]]
+        if not rows:
+            self.ax_bar.set_title("sem F1..F8 nas amostras (use o modo COLETA)", fontsize=9)
+            return
+        last = rows[-1]
+        vals = [last[k] for k in SPEC_KEYS]
+        top = max(max(vals), 1.0)
+        for bar, txt, v in zip(self.bars, self.texts, vals):
+            bar.set_height(v)
+            txt.set_position((txt.get_position()[0], v))
+            txt.set_text(f"{v:.0f}")
+        self.ax_bar.set_ylim(0, top * 1.18)
+        self.ax_bar.set_title(f"ultima amostra  CLR {last['clr']:.0f}  NIR {last['nir']:.0f}  "
+                              f"{last['lux']:.1f} lx  ({len(rows)} amostras com espectro)", fontsize=9)
+        grid = []
+        for r in rows:
+            tot = sum(r[k] for k in SPEC_KEYS)
+            grid.append([r[k] / tot if tot > 0 else NAN for k in SPEC_KEYS])
+        cols = list(map(list, zip(*grid)))          # banda x tempo
+        t0, t1 = rows[0]["t_s"], max(rows[-1]["t_s"], rows[0]["t_s"] + 1)
+        ext = (t0, t1, len(BANDS) - 0.5, -0.5)
+        if self.img is None:
+            self.img = self.ax_map.imshow(cols, aspect="auto", cmap=self.cmap, extent=ext,
+                                          interpolation="nearest")
+            cb = self.fig.colorbar(self.img, ax=self.ax_map, pad=0.01)
+            cb.set_label("fracao do total", fontsize=8)
+        else:
+            self.img.set_data(cols)
+            self.img.set_extent(ext)
+        self.img.set_clim(0, max(max(c for c in row if c == c) for row in grid))
+        if x_min is not None and x_max is not None:
+            self.ax_map.set_xlim(x_min, x_max)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", required=True, help="ex.: /dev/ttyACM0")
@@ -166,6 +243,8 @@ def main():
     p_ai.fig.tight_layout()
     p_s = SensorPlot(plt)
     p_s.fig.tight_layout()
+    p_sp = SpectrumPlot(plt)
+    p_sp.fig.tight_layout()
 
     last_draw = 0.0
     try:
@@ -194,11 +273,12 @@ def main():
                 hi = max(t_now, args.window if args.window > 0 else 10)
                 p_ai.update(tl, x_min=lo, x_max=hi)
                 p_s.update(sens, x_min=lo, x_max=hi)
-                for fig in (p_ai.fig, p_s.fig):
+                p_sp.update(sens, x_min=lo, x_max=hi)
+                for fig in (p_ai.fig, p_s.fig, p_sp.fig):
                     fig.canvas.draw_idle()
                     fig.canvas.flush_events()
                 last_draw = now
-            if not (plt.fignum_exists(p_ai.fig.number) and plt.fignum_exists(p_s.fig.number)):
+            if not all(plt.fignum_exists(f.number) for f in (p_ai.fig, p_s.fig, p_sp.fig)):
                 break
     except KeyboardInterrupt:
         pass
@@ -215,7 +295,10 @@ def main():
     if sens.rows:
         p_s.update(sens)
         p_s.fig.savefig(base + "_sensores.png", dpi=130)
-    print(f"\nLog: {log_path}\nCSV: {csv_path}\nGraficos: {base}_ia.png, {base}_sensores.png")
+        p_sp.update(sens)
+        p_sp.fig.savefig(base + "_espectro.png", dpi=130)
+    print(f"\nLog: {log_path}\nCSV: {csv_path}\n"
+          f"Graficos: {base}_ia.png, {base}_sensores.png, {base}_espectro.png")
 
 
 if __name__ == "__main__":

@@ -455,6 +455,13 @@ extern "C" esp_err_t tinyml_runtime_infer_pcm16(
     return ESP_OK;
 }
 
+extern "C" void tinyml_runtime_reset_history(void)
+{
+    memset(s_probability_history, 0, sizeof(s_probability_history));
+    s_history_head = 0;
+    s_history_count = 0;
+}
+
 extern "C" esp_err_t tinyml_runtime_get_status(tinyml_risk_status_t *out_status)
 {
     if (out_status == nullptr) {

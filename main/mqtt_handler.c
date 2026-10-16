@@ -10,7 +10,7 @@
 
 static const char *TAG = "MQTT_HANDLER";
 
-#define MQTT_BROKER_URI  "mqtt://[fd6b:f925:aaf4:3710:2b7a:c448:24b3:235c]:1883"
+#define MQTT_BROKER_URI  "mqtt://[" MQTT_BROKER_IP "]:1883"
 #define MQTT_USERNAME    "kelvin"
 #define MQTT_PASSWORD    "teste"
 #define MQTT_CLIENT_ID   "esp32_thread"

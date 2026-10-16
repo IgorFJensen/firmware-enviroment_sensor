@@ -24,6 +24,7 @@
 #include "mqtt_handler.h"
 #include "audio_ml.h"
 #include "risk_alert.h"
+#include "power_test.h"
 // Drivers de sensores (apenas para init)
 #include "dps310.h"
 #include "sgp41.h"
@@ -34,12 +35,49 @@
 
 static const char *TAG = "MAIN";
 
-/*
- * 1 = liga o Thread (radio 802.15.4) e o MQTT.
- * 0 = radio desligado: menos consumo, sem picos de corrente do TX e sem
- *     tentativas de conexao. Os dados continuam no serial.
- */
+/* ============================================================================
+ *  CONFIGURACAO DO ENVSENS: escolha o MODO e se o Thread fica ligado.
+ * ============================================================================
+ *
+ *  APP_MODE_COLETA (1): para coletar dados e testar com o PC.
+ *    - Sensores lidos sem parar: bursts de 10 s a 2 Hz, emendados, com tabela
+ *      e resumo no serial e envio de cada burst pelo MQTT (se o Thread estiver
+ *      ligado).
+ *    - IA ouvindo direto: inferencia a cada 1 s, sem escuta em ciclos.
+ *    - Serial: linhas AI,... (tools/monitor.py e tools/ai_plot.py) e
+ *      gravacao de audio pelo USB (tools/record.py).
+ *    - Consumo ~25 mA: nao e para bateria.
+ *
+ *  APP_MODE_PRODUTO (2): economia de bateria (parametros em power_profile.h).
+ *    - Sensores: 5 amostras a cada 2 min; lote com 5 leituras enviado a cada
+ *      10 min pelo MQTT (campo age_s).
+ *    - Escuta em ciclos: em silencio o microfone fica 3 s desligado e ~1,25 s
+ *      ouvindo, com o ESP em light sleep. Com som, escuta continua com a IA
+ *      (minimo 15 s; volta aos ciclos apos 30 s sem voz).
+ *    - Serial: as mesmas tabelas, linhas AI,... e LVL,... (nivel sonoro e
+ *      decisao da escuta a cada segundo). Sem gravacao pelo USB.
+ *    - Medido: ~6,9 mA em silencio, ~25 mA com voz (docs/testes-energia).
+ *
+ *  APP_ENABLE_THREAD: 1 liga o Thread (Sleepy End Device) e o MQTT; 0 deixa o
+ *    radio desligado (em casa, sem border router). Vale nos dois modos.
+ * ========================================================================== */
+#define APP_MODE_COLETA    1
+#define APP_MODE_PRODUTO   2
+
+#ifndef APP_MODE
+#define APP_MODE           APP_MODE_PRODUTO   /* 1 coleta / 2 produto */
+#endif
+
 #ifndef APP_ENABLE_THREAD
+#define APP_ENABLE_THREAD  0     /* 0 sem rede/ 1 no laboratorio */
+#endif
+
+#if APP_MODE != APP_MODE_COLETA && APP_MODE != APP_MODE_PRODUTO
+#error "APP_MODE deve ser APP_MODE_COLETA (1) ou APP_MODE_PRODUTO (2)"
+#endif
+#define APP_IS_PRODUTO     (APP_MODE == APP_MODE_PRODUTO)
+#if APP_POWER_TEST          /* teste de energia em casa: sem rede (power_test.h) */
+#undef APP_ENABLE_THREAD
 #define APP_ENABLE_THREAD 0
 #endif
 
@@ -115,6 +153,8 @@ void app_main(void)
     printf("RESET,%d,%s\n", (int)rr, rr_name);
 
     ESP_LOGI(TAG, "--- Inicializando Sistema ---");
+    ESP_LOGW(TAG, "Modo %d: %s | Thread %s", APP_MODE, APP_IS_PRODUTO ? "PRODUTO (economia)" : "COLETA (dados no serial)",
+             APP_ENABLE_THREAD ? "ligado" : "desligado");
     power_management_init();
 
     //Inicialização de Sistema Básico (NVS, Netif, EventLoop)
@@ -191,7 +231,12 @@ void app_main(void)
     }
 
     ESP_LOGI(TAG, "Inicializando audio TinyML...");
-    if (audio_ml_start() != ESP_OK) {
+    const audio_ml_config_t audio_cfg = {
+        .duty_cycle = APP_IS_PRODUTO,       /* produto: dorme no silencio      */
+        .usb_recording = !APP_IS_PRODUTO,   /* coleta: tools/record.py         */
+        .level_log = APP_IS_PRODUTO,        /* produto: LVL,... a cada segundo */
+    };
+    if (audio_ml_start(&audio_cfg) != ESP_OK) {
         ESP_LOGE(TAG, "Falha ao iniciar pipeline de audio TinyML");
     }
     keep_pins_in_sleep();   /* de novo: o I2S acabou de configurar os pinos 6/7 */
@@ -207,9 +252,15 @@ void app_main(void)
     
     //Criação da Task de Aplicação (Sensores + MQTT)
     ESP_LOGI(TAG, "Iniciando Task de Sensores...");
-    if (sensor_task_start(bus_handle) != ESP_OK) {
+    if (sensor_task_start(bus_handle, APP_IS_PRODUTO) != ESP_OK) {
         ESP_LOGE(TAG, "Falha ao criar task de sensores");
     }
+
+#if APP_POWER_TEST
+    if (power_test_start() != ESP_OK) {
+        ESP_LOGE(TAG, "Falha ao iniciar o teste de energia");
+    }
+#endif
 
     ESP_LOGI(TAG, "Main finalizada (Tasks rodando).");
 }

@@ -11,6 +11,16 @@ feito aponta para o commit. As decisões do Igor ficam na seção "Decisões".
 - **Thread volta como end device dormente (SED),** para economizar o máximo de bateria.
 - **Corrente:** ainda não há como medir. Os números abaixo são estimativas de datasheet.
 - **IA:** ajustar primeiro o limiar da V8‑M com testes; a V8‑S fica para depois.
+- **Deep sleep removido (15/10/2026).** Só light sleep: ele mantém a RAM e a conexão Thread (SED).
+  O deep sleep economizava só 0,11 mA, porque o piso de ~0,76 mA é da placa, e derrubava o Thread a cada ciclo
+  (teste 3 em `docs/testes-energia/registro.md`).
+- **VOC sem estado salvo (15/10/2026).** A cada reinício, o algoritmo da Sensirion recomeça do zero: o índice sai em
+  ~45 s e se ajusta ao ambiente em algumas horas. O Igor decidiu não salvar o estado na NVS, porque o VOC não é
+  crítico e a Sensirion só recomenda restaurar depois de interrupções curtas (~10 min).
+- **Modos (15/10/2026)**, escolhidos em `main/main.c` (`APP_MODE`): 1 = COLETA (sensores e IA contínuos, tudo no serial, gravação pelo USB); 2 = PRODUTO, com os parâmetros em `main/power_profile.h`:
+  - sensores a cada 2 min;
+  - lote de 5 leituras enviado a cada 10 min (campo `age_s`);
+  - escuta em ciclos com no mínimo 15 s acordada e IA com p ≥ 0,2 como interesse.
 
 ## Situação de partida (estimada)
 

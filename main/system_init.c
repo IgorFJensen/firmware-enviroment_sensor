@@ -9,6 +9,8 @@
 #include "openthread/tasklet.h"
 #include "openthread/thread.h"
 #include "openthread/link.h"
+#include "openthread/ip6.h"
+#include "openthread/netdata.h"
 #include "openthread/platform/radio.h"
 #include "esp_event.h"
 #include "esp_log.h"
@@ -52,23 +54,65 @@ static const otCliCommand commands[] = {
     {"restart", ot_cli_restart_command},
 };
 
+static bool prefix_covers(const otIp6Prefix *prefix, const otIp6Address *addr)
+{
+    return otIp6PrefixMatch(&prefix->mPrefix, addr) >= prefix->mLength;
+}
+
+/*
+ * true se os dados de rede (vindos do border router) ja tem uma rota que
+ * cobre o broker. Logo depois de anexar como CHILD essa rota ainda nao
+ * chegou: o primeiro connect falhava ("Failed to find valid route"), o
+ * esp-mqtt esperava 10 s de timeout + 10 s para tentar de novo e os dois
+ * primeiros ciclos se perdiam.
+ */
+static bool broker_route_ready(otInstance *instance)
+{
+    otIp6Address broker;
+    if (otIp6AddressFromString(MQTT_BROKER_IP, &broker) != OT_ERROR_NONE) {
+        return true;    /* endereco invalido: deixa o MQTT reportar o erro */
+    }
+
+    otNetworkDataIterator it = OT_NETWORK_DATA_ITERATOR_INIT;
+    otExternalRouteConfig route;
+    while (otNetDataGetNextRoute(instance, &it, &route) == OT_ERROR_NONE) {
+        if (prefix_covers(&route.mPrefix, &broker)) {
+            return true;
+        }
+    }
+
+    it = OT_NETWORK_DATA_ITERATOR_INIT;
+    otBorderRouterConfig prefix;
+    while (otNetDataGetNextOnMeshPrefix(instance, &it, &prefix) == OT_ERROR_NONE) {
+        if (prefix_covers(&prefix.mPrefix, &broker)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void openthread_state_changed_cb(otChangedFlags flags, void *ctx)
 {
-    // Verifica se houve mudança no papel (role) do dispositivo na rede Thread
+    otInstance *instance = esp_openthread_get_instance();
+    const otDeviceRole role = otThreadGetDeviceRole(instance);
+
     if (flags & OT_CHANGED_THREAD_ROLE) {
-        otDeviceRole role = otThreadGetDeviceRole(esp_openthread_get_instance());
         ESP_LOGI("OT_STATE", "Mudança de estado Thread. Novo papel: %d", role);
-        
-        // Se conectou à rede com sucesso
-        /* Como SED o papel esperado e CHILD (MTD nao vira roteador nem lider). */
-        if (role == OT_DEVICE_ROLE_CHILD || role == OT_DEVICE_ROLE_ROUTER || role == OT_DEVICE_ROLE_LEADER) {
-            ESP_LOGI("OT_STATE", "Anexado à rede Thread! Iniciando MQTT...");
-            
-            // Inicia o MQTT apenas se ainda não estiver conectado
-            if (!mqtt_is_connected()) {
-                mqtt_app_start();
-            }
-        }
+    }
+
+    /* Como SED o papel esperado e CHILD (MTD nao vira roteador nem lider). */
+    const bool attached = role == OT_DEVICE_ROLE_CHILD || role == OT_DEVICE_ROLE_ROUTER ||
+                          role == OT_DEVICE_ROLE_LEADER;
+    if (!attached || mqtt_is_started() ||
+        !(flags & (OT_CHANGED_THREAD_ROLE | OT_CHANGED_THREAD_NETDATA))) {
+        return;
+    }
+
+    if (broker_route_ready(instance)) {
+        ESP_LOGI("OT_STATE", "Anexado e com rota para o broker. Iniciando MQTT...");
+        mqtt_app_start();
+    } else if (flags & OT_CHANGED_THREAD_ROLE) {
+        ESP_LOGI("OT_STATE", "Anexado; aguardando rota do border router para o broker...");
     }
 }
 

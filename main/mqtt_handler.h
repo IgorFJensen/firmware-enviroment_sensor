@@ -11,6 +11,9 @@
 extern "C" {
 #endif
 
+/* Endereco IPv6 do broker (fora da malha Thread, via border router). */
+#define MQTT_BROKER_IP   "fd6b:f925:aaf4:3710:2b7a:c448:24b3:235c"
+
 void mqtt_app_start(void);
 bool mqtt_is_connected(void);
 

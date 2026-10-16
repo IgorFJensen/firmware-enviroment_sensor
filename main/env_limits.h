@@ -66,5 +66,5 @@
 #define TERM_PRINT_EACH_SAMPLE     1   /* 1 = imprime as 20 amostras de cada burst */
 #endif
 #ifndef TERM_PRINT_SPECTRAL_SAMPLE
-#define TERM_PRINT_SPECTRAL_SAMPLE 0   /* 1 = inclui F1..F8 em cada amostra      */
+#define TERM_PRINT_SPECTRAL_SAMPLE 0   /* 1 = F1..F8 em cada amostra tambem no modo produto (no coleta sempre) */
 #endif

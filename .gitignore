@@ -31,3 +31,26 @@ recordings/
 
 # --- logs do tools/monitor.py ---
 logs/
+
+# --- medicoes do Power Profiler Kit II: CSVs de GB, reproduziveis pelo app ---
+fotos_power/
+*.ppk2
+
+# --- builds extras (idf.py -B <pasta>) ---
+build_*/
+
+# --- ambientes Python e editores ---
+.venv/
+venv/
+.idea/
+*.swp
+*~
+.DS_Store
+
+# --- CSVs da IA que o tools/monitor.py cria a cada sessao ---
+# Os dos testes registrados em docs/testes-ia/registro.md ja estao no git;
+# para incluir um novo: git add -f docs/testes-ia/ai_<data>.csv
+docs/testes-ia/ai_*.csv
+
+# --- passagem de contexto do claude.ai (pessoal; fica so no PC) ---
+docs/tcc-contexto.md
