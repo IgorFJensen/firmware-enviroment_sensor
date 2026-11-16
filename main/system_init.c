@@ -110,7 +110,7 @@ static void openthread_state_changed_cb(otChangedFlags flags, void *ctx)
 
     if (broker_route_ready(instance)) {
         ESP_LOGI("OT_STATE", "Anexado e com rota para o broker. Iniciando MQTT...");
-        mqtt_app_start();
+       // mqtt_app_start();
     } else if (flags & OT_CHANGED_THREAD_ROLE) {
         ESP_LOGI("OT_STATE", "Anexado; aguardando rota do border router para o broker...");
     }

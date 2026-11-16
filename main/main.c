@@ -69,7 +69,7 @@ static const char *TAG = "MAIN";
 #endif
 
 #ifndef APP_ENABLE_THREAD
-#define APP_ENABLE_THREAD  0     /* 0 sem rede/ 1 no laboratorio */
+#define APP_ENABLE_THREAD  1     /* 0 sem rede/ 1 no laboratorio */
 #endif
 
 #if APP_MODE != APP_MODE_COLETA && APP_MODE != APP_MODE_PRODUTO
