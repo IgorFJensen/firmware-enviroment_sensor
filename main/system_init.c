@@ -50,11 +50,9 @@ otError ot_cli_restart_command(void *context, uint8_t argc, char *argv[])
 }
 
 // O array agora aceitará a função sem erros
-#if CONFIG_OPENTHREAD_CLI
 static const otCliCommand commands[] = {
     {"restart", ot_cli_restart_command},
 };
-#endif
 
 static bool prefix_covers(const otIp6Prefix *prefix, const otIp6Address *addr)
 {
@@ -112,7 +110,7 @@ static void openthread_state_changed_cb(otChangedFlags flags, void *ctx)
 
     if (broker_route_ready(instance)) {
         ESP_LOGI("OT_STATE", "Anexado e com rota para o broker. Iniciando MQTT...");
-       // mqtt_app_start();
+        mqtt_app_start();
     } else if (flags & OT_CHANGED_THREAD_ROLE) {
         ESP_LOGI("OT_STATE", "Anexado; aguardando rota do border router para o broker...");
     }
@@ -183,9 +181,7 @@ void ot_task_worker(void *aContext)
     esp_openthread_cli_init();
 #endif
     
-#if CONFIG_OPENTHREAD_CLI
     otCliSetUserCommands(commands, 1, esp_openthread_get_instance());
-#endif
 
     esp_netif_t *openthread_netif = init_openthread_netif(&config);
     esp_netif_set_default_netif(openthread_netif);

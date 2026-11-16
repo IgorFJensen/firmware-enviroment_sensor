@@ -14,7 +14,6 @@
 #include "nvs_flash.h"
 #include "esp_sleep.h"
 #include "esp_pm.h"
-#include "esp_timer.h"
 #include "esp_system.h"
 #include "driver/i2c_master.h"
 #include "driver/gpio.h"
@@ -33,22 +32,6 @@
 #include "as7341.h"
 #include "sht40.h"
 #include "mic_ics43434.h"
-/*
- * DIAGNOSTICO DO SONO (temporario): a cada 10 s imprime os locks de energia
- * (esp_pm_dump_locks, precisa de CONFIG_PM_PROFILING=y) e o estado do Thread.
- * Rodar com o USB conectado so para ler o log: o lock do USB aparece ativo e
- * e esperado. Procurar OUTRO lock sempre ativo. 0 desliga.
- */
-#ifndef APP_PM_DEBUG
-#define APP_PM_DEBUG 1
-#endif
-#if APP_PM_DEBUG
-#include "esp_openthread.h"
-#include "esp_openthread_lock.h"
-#include "openthread/thread.h"
-#include "openthread/link.h"
-#endif
-
 
 static const char *TAG = "MAIN";
 
@@ -138,28 +121,6 @@ static void keep_pins_in_sleep(void)
         gpio_sleep_sel_dis(pins[i]);
     }
 }
-
-#if APP_PM_DEBUG
-static void pm_dump_task(void *arg)
-{
-    (void)arg;
-    while (1) {
-        vTaskDelay(pdMS_TO_TICKS(10000));
-        printf("==== PM LOCKS (uptime %lld ms) ====\n", (long long)(esp_timer_get_time() / 1000));
-        esp_pm_dump_locks(stdout);
-#if APP_ENABLE_THREAD
-        otInstance *ot = esp_openthread_get_instance();
-        if (ot != NULL && esp_openthread_lock_acquire(pdMS_TO_TICKS(100))) {
-            const otLinkModeConfig m = otThreadGetLinkMode(ot);
-            printf("OT role=%s rxOnWhenIdle=%d poll=%lu ms\n",
-                   otThreadDeviceRoleToString(otThreadGetDeviceRole(ot)),
-                   (int)m.mRxOnWhenIdle, (unsigned long)otLinkGetPollPeriod(ot));
-            esp_openthread_lock_release();
-        }
-#endif
-    }
-}
-#endif
 
 void app_main(void)
 {
@@ -299,10 +260,6 @@ void app_main(void)
     if (power_test_start() != ESP_OK) {
         ESP_LOGE(TAG, "Falha ao iniciar o teste de energia");
     }
-#endif
-
-#if APP_PM_DEBUG
-    xTaskCreate(pm_dump_task, "pm_dump", 4096, NULL, 1, NULL);
 #endif
 
     ESP_LOGI(TAG, "Main finalizada (Tasks rodando).");
