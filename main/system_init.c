@@ -1,4 +1,6 @@
 #include "system_init.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/event_groups.h"
 #include "esp_openthread.h"
 #include "esp_openthread_cli.h"
 #include "esp_openthread_netif_glue.h"
@@ -91,6 +93,31 @@ static bool broker_route_ready(otInstance *instance)
     return false;
 }
 
+/*
+ * Sinal para a inicializacao por etapas (main.c): o app_main espera a placa
+ * entrar na rede Thread antes de ligar sensores e audio, para os picos de
+ * corrente do radio nao coincidirem com os outros (brownout no boot).
+ */
+#define OT_EVT_ATTACHED BIT0
+static EventGroupHandle_t s_ot_events = NULL;
+
+void ot_boot_events_init(void)
+{
+    if (s_ot_events == NULL) {
+        s_ot_events = xEventGroupCreate();
+    }
+}
+
+bool ot_wait_attached(uint32_t timeout_ms)
+{
+    if (s_ot_events == NULL) {
+        return false;
+    }
+    const EventBits_t bits = xEventGroupWaitBits(s_ot_events, OT_EVT_ATTACHED, pdFALSE, pdTRUE,
+                                                 pdMS_TO_TICKS(timeout_ms));
+    return (bits & OT_EVT_ATTACHED) != 0;
+}
+
 static void openthread_state_changed_cb(otChangedFlags flags, void *ctx)
 {
     otInstance *instance = esp_openthread_get_instance();
@@ -103,6 +130,13 @@ static void openthread_state_changed_cb(otChangedFlags flags, void *ctx)
     /* Como SED o papel esperado e CHILD (MTD nao vira roteador nem lider). */
     const bool attached = role == OT_DEVICE_ROLE_CHILD || role == OT_DEVICE_ROLE_ROUTER ||
                           role == OT_DEVICE_ROLE_LEADER;
+    if (s_ot_events != NULL) {
+        if (attached) {
+            xEventGroupSetBits(s_ot_events, OT_EVT_ATTACHED);
+        } else {
+            xEventGroupClearBits(s_ot_events, OT_EVT_ATTACHED);
+        }
+    }
     if (!attached || mqtt_is_started() ||
         !(flags & (OT_CHANGED_THREAD_ROLE | OT_CHANGED_THREAD_NETDATA))) {
         return;
