@@ -90,6 +90,9 @@ static const char *TAG = "MAIN";
 #ifndef BOOT_STAGE_GAP_MS
 #define BOOT_STAGE_GAP_MS             500    /* folga entre etapas                   */
 #endif
+#ifndef BOOT_CPU_MAX_MHZ
+#define BOOT_CPU_MAX_MHZ              80     /* CPU limitada nas etapas 1-3          */
+#endif
 #ifndef BOOT_SENSORS_SETTLE_MS
 #define BOOT_SENSORS_SETTLE_MS        1500   /* sensores inicializados -> audio      */
 #endif
@@ -108,11 +111,12 @@ i2c_master_bus_handle_t bus_handle;
  * conectado ao PC o light sleep fica bloqueado (CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION)
  * para o monitor serial continuar funcionando.
  */
-static void power_management_init(void)
+static void power_management_init(int max_freq_mhz)
 {
+    (void)max_freq_mhz;
 #if CONFIG_PM_ENABLE
     const esp_pm_config_t pm_config = {
-        .max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
+        .max_freq_mhz = max_freq_mhz,
         .min_freq_mhz = 40,
 #if CONFIG_FREERTOS_USE_TICKLESS_IDLE
         .light_sleep_enable = true,
@@ -172,7 +176,9 @@ void app_main(void)
     ESP_LOGI(TAG, "--- Inicializando Sistema ---");
     ESP_LOGW(TAG, "Modo %d: %s | Thread %s", APP_MODE, APP_IS_PRODUTO ? "PRODUTO (economia)" : "COLETA (dados no serial)",
              APP_ENABLE_THREAD ? "ligado" : "desligado");
-    power_management_init();
+    /* Boot com a CPU limitada (menos corrente nos picos do boot e do
+     * primeiro TX do Thread); volta a 160 MHz so na etapa 4 (IA). */
+    power_management_init(BOOT_CPU_MAX_MHZ);
 
     //Inicialização de Sistema Básico (NVS, Netif, EventLoop)
     esp_err_t ret = nvs_flash_init();
@@ -285,6 +291,7 @@ void app_main(void)
 
     /* A task de audio permanece como a unica leitora do I2S. */
     ESP_LOGI(TAG, "[Etapa 4] Audio + IA (TinyML)...");
+    power_management_init(CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ);   /* IA precisa de 160 MHz */
     const audio_ml_config_t audio_cfg = {
         .duty_cycle = APP_IS_PRODUTO,       /* produto: dorme no silencio      */
         .usb_recording = !APP_IS_PRODUTO,   /* coleta: tools/record.py         */

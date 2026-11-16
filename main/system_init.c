@@ -156,9 +156,12 @@ static void openthread_state_changed_cb(otChangedFlags flags, void *ctx)
  * de centenas de mA. Com a alimentacao da placa (diodo + LDO, e a bateria
  * direto pelo D7 quando o boost do IP5306 esta desligado) esses picos
  * derrubam o 3V3 e disparam o brownout. 10 dBm ainda cobre um comodo.
+ * 16/11/2026: 0 dBm para reduzir o pico (brownout no boot com o PPK2 por
+ * jumpers). Menos alcance: o border router precisa estar perto. Se a placa
+ * nao entrar na rede, subir para 4..10.
  */
 #ifndef OT_TX_POWER_DBM
-#define OT_TX_POWER_DBM 10
+#define OT_TX_POWER_DBM 0
 #endif
 
 /*
