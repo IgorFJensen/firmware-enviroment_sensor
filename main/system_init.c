@@ -50,9 +50,11 @@ otError ot_cli_restart_command(void *context, uint8_t argc, char *argv[])
 }
 
 // O array agora aceitará a função sem erros
+#if CONFIG_OPENTHREAD_CLI
 static const otCliCommand commands[] = {
     {"restart", ot_cli_restart_command},
 };
+#endif
 
 static bool prefix_covers(const otIp6Prefix *prefix, const otIp6Address *addr)
 {
@@ -181,7 +183,9 @@ void ot_task_worker(void *aContext)
     esp_openthread_cli_init();
 #endif
     
+#if CONFIG_OPENTHREAD_CLI
     otCliSetUserCommands(commands, 1, esp_openthread_get_instance());
+#endif
 
     esp_netif_t *openthread_netif = init_openthread_netif(&config);
     esp_netif_set_default_netif(openthread_netif);
