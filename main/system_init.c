@@ -22,6 +22,7 @@
 #include "nvs_flash.h"
 #include "esp_sleep.h"
 #include "mqtt_handler.h"
+#include "teste_casa.h"
 
 #if CONFIG_OPENTHREAD_CLI_ESP_EXTENSION
 #include "esp_ot_cli_extension.h"
@@ -70,6 +71,12 @@ static bool prefix_covers(const otIp6Prefix *prefix, const otIp6Address *addr)
  */
 static bool broker_route_ready(otInstance *instance)
 {
+#if APP_TESTE_CASA
+    /* Broker no C5 (pai do EnvSens), dentro do prefixo mesh-local: alcancavel
+     * direto, sem rota anunciada por border router. */
+    (void)instance;
+    return true;
+#endif
     otIp6Address broker;
     if (otIp6AddressFromString(MQTT_BROKER_IP, &broker) != OT_ERROR_NONE) {
         return true;    /* endereco invalido: deixa o MQTT reportar o erro */
@@ -233,6 +240,14 @@ void ot_task_worker(void *aContext)
     otOperationalDatasetTlvs dataset;
     bool dataset_ready = false;
 
+#if APP_TESTE_CASA
+    /* TESTE EM CASA: usa o dataset da rede do C5, sem ler nem gravar o NVS
+     * (o dataset do laboratorio fica intacto para quando APP_TESTE_CASA = 0). */
+    memcpy(dataset.mTlvs, k_teste_casa_dataset, sizeof(k_teste_casa_dataset));
+    dataset.mLength = sizeof(k_teste_casa_dataset);
+    dataset_ready = true;
+    ESP_LOGW("OT_INIT", "TESTE EM CASA: rede EnvSens-Casa (C5), broker %s", MQTT_BROKER_IP);
+#else
     // 1. First attempt: Try to load the dataset saved in NVS (persisted before deep-sleep)
     if (load_openthread_dataset(&dataset) == ESP_OK) {
         ESP_LOGI("OT_INIT", "Dataset loaded from NVS, restoring Thread network...");
@@ -274,6 +289,8 @@ void ot_task_worker(void *aContext)
             }
         }
     }
+
+#endif /* APP_TESTE_CASA */
 
     configure_sleepy_end_device(esp_openthread_get_instance());
 

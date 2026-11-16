@@ -11,8 +11,15 @@
 extern "C" {
 #endif
 
+#include "teste_casa.h"
+
+#if APP_TESTE_CASA
+/* TESTE EM CASA: broker MQTT no ESP32-C5 (ver teste_casa.h). */
+#define MQTT_BROKER_IP   TESTE_CASA_BROKER_IP
+#else
 /* Endereco IPv6 do broker (fora da malha Thread, via border router). */
 #define MQTT_BROKER_IP   "fd6b:f925:aaf4:3710:2b7a:c448:24b3:235c"
+#endif
 
 void mqtt_app_start(void);
 bool mqtt_is_connected(void);
