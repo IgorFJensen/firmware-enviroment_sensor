@@ -41,6 +41,9 @@ esp_err_t load_openthread_dataset(otOperationalDatasetTlvs *dataset);
 /* Poll rapido do Sleepy End Device enquanto alguem espera resposta da rede.
  * Contado: cada thread_poll_fast(true) precisa de um thread_poll_fast(false). */
 void thread_poll_fast(bool on);
+
+/* Consulta o pai agora (usado pela escuta em ciclos, com o chip acordado). */
+void thread_poll_now(void);
 #ifdef __cplusplus
 }
 #endif

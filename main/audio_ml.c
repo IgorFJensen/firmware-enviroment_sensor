@@ -21,6 +21,7 @@
 
 #include "mic_ics43434.h"
 #include "power_test.h"
+#include "system_init.h"
 #include "tinyml_runtime.h"
 
 static const char *TAG = "AUDIO_ML";
@@ -722,21 +723,38 @@ static bool no_interest_for_hold(void)
 }
 
 /*
+ * Poll do radio Thread sincronizado com a escuta: a cada
+ * AUDIO_DUTY_POLL_EVERY janelas ligadas (~4,25 s cada, ~17 s com 4) o
+ * EnvSens consulta o pai logo ao religar o microfone, quando o chip ja esta
+ * acordado. O poll automatico do OpenThread (20 s, OT_POLL_SLOW_MS) e
+ * reiniciado a cada consulta, entao nos ciclos ele nao dispara sozinho; na
+ * escuta continua continua valendo os 20 s.
+ */
+#define AUDIO_DUTY_POLL_EVERY        4
+
+/*
  * Microfone desligado por AUDIO_DUTY_OFF_MS (o chip pode dormir), depois
- * religa e descarta o inicio. Sai antes se o MQTT pedir pausa ou o PC
- * comecar uma gravacao.
+ * religa e descarta o inicio. Dorme o periodo inteiro de uma vez (antes
+ * acordava a cada 250 ms so para conferir pausa/gravacao: ~1 mA a mais).
+ * Pausa do MQTT e gravacao pelo USB sao vistas ao fim do periodo (<= 3 s).
  */
 static void duty_mic_off_period(int32_t *raw_buffer)
 {
+    static unsigned s_windows_since_poll = 0;
+
     mic_ics43434_set_enabled(false);
-    for (int t = 0; t < AUDIO_DUTY_OFF_MS; t += 250) {
-        esp_task_wdt_reset();
-        if (s_pause_requested || STREAM_ACTIVE()) {
-            break;
-        }
-        vTaskDelay(pdMS_TO_TICKS(250));
+    esp_task_wdt_reset();
+    if (!s_pause_requested && !STREAM_ACTIVE()) {
+        vTaskDelay(pdMS_TO_TICKS(AUDIO_DUTY_OFF_MS));
     }
+    esp_task_wdt_reset();
     mic_ics43434_set_enabled(true);
+
+    if (++s_windows_since_poll >= AUDIO_DUTY_POLL_EVERY) {
+        s_windows_since_poll = 0;
+        thread_poll_now();
+    }
+
     for (int i = 0; i < AUDIO_DUTY_WARMUP_CHUNKS; ++i) {
         if (read_exact_i2s(raw_buffer, AUDIO_ML_CHUNK_SAMPLES) != ESP_OK) {
             break;

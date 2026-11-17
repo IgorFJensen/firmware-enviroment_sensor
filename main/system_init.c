@@ -143,13 +143,16 @@ static void openthread_state_changed_cb(otChangedFlags flags, void *ctx)
  * O EnvSens nao assina nenhum topico: so recebe algo da rede quando ele
  * mesmo pede (CONNACK, PUBACK, ACK do TCP). Por isso o poll e adaptativo:
  *   - OT_POLL_SLOW_MS em repouso (poucos picos);
+ *   - na escuta em ciclos do microfone, audio_ml chama thread_poll_now() a
+ *     cada 4 janelas (~17 s), com o chip ja acordado; cada consulta reinicia
+ *     o timer de 20 s, entao o poll automatico so age na escuta continua;
  *   - OT_POLL_FAST_MS enquanto o MQTT conecta ou espera um PUBACK
  *     (thread_poll_fast), para a resposta chegar rapido.
  * O lento precisa ficar bem abaixo do child timeout do pai (240 s padrao).
  * Precisa de um roteador/border router Thread ligado na tomada como pai.
  */
 #ifndef OT_POLL_SLOW_MS
-#define OT_POLL_SLOW_MS 10000
+#define OT_POLL_SLOW_MS 20000
 #endif
 #ifndef OT_POLL_FAST_MS
 #define OT_POLL_FAST_MS 500
@@ -180,6 +183,19 @@ void thread_poll_fast(bool on)
     esp_openthread_lock_release();
 }
 
+void thread_poll_now(void)
+{
+    if (!s_sed_ready || s_fast_votes > 0) {
+        return;   /* ainda sem rede, ou o poll rapido ja esta ativo */
+    }
+    /* Nao segura a captura de audio se o OpenThread estiver ocupado. */
+    if (!esp_openthread_lock_acquire(pdMS_TO_TICKS(20))) {
+        return;
+    }
+    (void)otLinkSendDataRequest(esp_openthread_get_instance());
+    esp_openthread_lock_release();
+}
+
 static void configure_sleepy_end_device(otInstance *instance)
 {
     otLinkModeConfig mode = {0};
@@ -193,7 +209,7 @@ static void configure_sleepy_end_device(otInstance *instance)
     if (e1 != OT_ERROR_NONE || e2 != OT_ERROR_NONE) {
         ESP_LOGE("OT_INIT", "Falha configurando SED (poll %d, modo %d)", (int)e1, (int)e2);
     } else {
-        ESP_LOGI("OT_INIT", "Thread como Sleepy End Device, poll %d ms (rapido %d ms so durante o MQTT)",
+        ESP_LOGI("OT_INIT", "Thread como Sleepy End Device, poll %d ms (ciclos do mic: a cada 4 janelas; rapido %d ms so durante o MQTT)",
                  OT_POLL_SLOW_MS, OT_POLL_FAST_MS);
     }
 }
