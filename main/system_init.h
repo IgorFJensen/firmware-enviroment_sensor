@@ -1,8 +1,6 @@
 #ifndef SYSTEM_INIT_H
 #define SYSTEM_INIT_H
 
-#include <stdbool.h>
-#include <stdint.h>
 #include "esp_err.h"
 #include "esp_openthread_types.h" // Necessário para os tipos dentro das macros
 
@@ -34,10 +32,6 @@ extern "C" {
 
 // Task principal do OpenThread (Worker)
 void ot_task_worker(void *aContext);
-
-// Inicializacao por etapas: criar o sinal antes da task e esperar o attach
-void ot_boot_events_init(void);
-bool ot_wait_attached(uint32_t timeout_ms);
 
 // Save/Load Operational Dataset (para acelerar reconexão após deep-sleep)
 esp_err_t save_openthread_dataset(void);

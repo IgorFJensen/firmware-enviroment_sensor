@@ -51,14 +51,7 @@ static const char *TAG = "AUDIO_ML";
  */
 #define AUDIO_ML_RISK_LED_GPIO       GPIO_NUM_15
 #define AUDIO_ML_LED_ACTIVE_LEVEL    1
-#ifndef LED_SEMPRE_ACESO
-#define LED_SEMPRE_ACESO 1   /* TESTE: LED aceso 100% do tempo (0 = so no risco) */
-#endif
-#if LED_SEMPRE_ACESO
-#define AUDIO_ML_LED_INACTIVE_LEVEL  AUDIO_ML_LED_ACTIVE_LEVEL   /* nunca apaga */
-#else
 #define AUDIO_ML_LED_INACTIVE_LEVEL  0
-#endif
 
 /*
  * Saida para grafico (tools/ai_plot.py).

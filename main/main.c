@@ -76,35 +76,6 @@ static const char *TAG = "MAIN";
 #error "APP_MODE deve ser APP_MODE_COLETA (1) ou APP_MODE_PRODUTO (2)"
 #endif
 #define APP_IS_PRODUTO     (APP_MODE == APP_MODE_PRODUTO)
-
-/* Inicializacao por etapas (ver app_main): tempos em ms. */
-#ifndef BOOT_POWER_SETTLE_MS
-#define BOOT_POWER_SETTLE_MS          300    /* placa de sensores ligada -> estabiliza */
-#endif
-#ifndef BOOT_THREAD_ATTACH_TIMEOUT_MS
-#define BOOT_THREAD_ATTACH_TIMEOUT_MS 20000  /* espera maxima pela rede Thread       */
-#endif
-#ifndef BOOT_MQTT_CONNECT_TIMEOUT_MS
-#define BOOT_MQTT_CONNECT_TIMEOUT_MS  5000   /* espera maxima pelo broker            */
-#endif
-#ifndef BOOT_STAGE_GAP_MS
-#define BOOT_STAGE_GAP_MS             500    /* folga entre etapas                   */
-#endif
-#ifndef BOOT_LED_ON_MS
-#define BOOT_LED_ON_MS                1000   /* LED aceso ao ligar (0 desliga)       */
-#endif
-#ifndef LED_SEMPRE_ACESO
-#define LED_SEMPRE_ACESO              1      /* TESTE: LED aceso 100% (igual em audio_ml.c) */
-#endif
-#ifndef AUDIO_LED_ON_LEVEL
-#define AUDIO_LED_ON_LEVEL            1      /* GPIO15 em 1 acende o LED             */
-#endif
-#ifndef BOOT_CPU_MAX_MHZ
-#define BOOT_CPU_MAX_MHZ              80     /* CPU limitada nas etapas 1-3          */
-#endif
-#ifndef BOOT_SENSORS_SETTLE_MS
-#define BOOT_SENSORS_SETTLE_MS        1500   /* sensores inicializados -> audio      */
-#endif
 #if APP_POWER_TEST          /* teste de energia em casa: sem rede (power_test.h) */
 #undef APP_ENABLE_THREAD
 #define APP_ENABLE_THREAD 0
@@ -120,12 +91,11 @@ i2c_master_bus_handle_t bus_handle;
  * conectado ao PC o light sleep fica bloqueado (CONFIG_USJ_NO_AUTO_LS_ON_CONNECTION)
  * para o monitor serial continuar funcionando.
  */
-static void power_management_init(int max_freq_mhz)
+static void power_management_init(void)
 {
-    (void)max_freq_mhz;
 #if CONFIG_PM_ENABLE
     const esp_pm_config_t pm_config = {
-        .max_freq_mhz = max_freq_mhz,
+        .max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
         .min_freq_mhz = 40,
 #if CONFIG_FREERTOS_USE_TICKLESS_IDLE
         .light_sleep_enable = true,
@@ -143,6 +113,47 @@ static void power_management_init(int max_freq_mhz)
  * mantem a configuracao normal durante o sono: GPIO19 (alimentacao dos
  * sensores, NUNCA desliga), LED, I2C (21/22) e clock/WS do microfone (6/7).
  */
+/* =====================================================================
+ *  PULSO PERIODICO NUM GPIO (TESTE)
+ *  >>> DEFINA O PINO EM PULSE_GPIO <<<  (GPIO_NUM_NC = desligado)
+ *  Gera um pulso de PULSE_WIDTH_MS a cada PULSE_PERIOD_MS, inclusive com a
+ *  placa em light sleep (o pino mantem o nivel no sono). Evite os pinos ja
+ *  usados: 5/6/7 (I2S), 15 (LED), 19 (VCC sensores), 21/22 (I2C),
+ *  12/13 (USB) e 8/9 (strapping).
+ * ===================================================================== */
+#define PULSE_GPIO          GPIO_NUM_NC  /* <<< ex.: GPIO_NUM_4 */
+#define PULSE_PERIOD_MS     20000        /* um pulso a cada 20 s       */
+#define PULSE_WIDTH_MS      100          /* duracao do pulso           */
+#define PULSE_ACTIVE_LEVEL  1            /* 1 = pulso em nivel alto    */
+
+static void pulse_task(void *arg)
+{
+    (void)arg;
+    const gpio_num_t pin = PULSE_GPIO;
+    esp_pm_lock_handle_t no_sleep = NULL;
+    esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "gpio_pulse", &no_sleep);
+
+    gpio_reset_pin(pin);
+    gpio_set_level(pin, !PULSE_ACTIVE_LEVEL);
+    gpio_set_direction(pin, GPIO_MODE_OUTPUT);
+    gpio_sleep_sel_dis(pin);   /* mantem o nivel durante o light sleep */
+    ESP_LOGW(TAG, "Pulso no GPIO%d: %d ms a cada %d ms", (int)pin, PULSE_WIDTH_MS, PULSE_PERIOD_MS);
+
+    TickType_t last = xTaskGetTickCount();
+    while (1) {
+        vTaskDelayUntil(&last, pdMS_TO_TICKS(PULSE_PERIOD_MS));
+        if (no_sleep != NULL) {
+            esp_pm_lock_acquire(no_sleep);   /* largura exata, sem dormir no meio */
+        }
+        gpio_set_level(pin, PULSE_ACTIVE_LEVEL);
+        vTaskDelay(pdMS_TO_TICKS(PULSE_WIDTH_MS));
+        gpio_set_level(pin, !PULSE_ACTIVE_LEVEL);
+        if (no_sleep != NULL) {
+            esp_pm_lock_release(no_sleep);
+        }
+    }
+}
+
 static void keep_pins_in_sleep(void)
 {
     static const gpio_num_t pins[] = {GPIO_NUM_19, GPIO_NUM_15, GPIO_NUM_21, GPIO_NUM_22,
@@ -185,9 +196,7 @@ void app_main(void)
     ESP_LOGI(TAG, "--- Inicializando Sistema ---");
     ESP_LOGW(TAG, "Modo %d: %s | Thread %s", APP_MODE, APP_IS_PRODUTO ? "PRODUTO (economia)" : "COLETA (dados no serial)",
              APP_ENABLE_THREAD ? "ligado" : "desligado");
-    /* Boot com a CPU limitada (menos corrente nos picos do boot e do
-     * primeiro TX do Thread); volta a 160 MHz so na etapa 4 (IA). */
-    power_management_init(BOOT_CPU_MAX_MHZ);
+    power_management_init();
 
     //Inicialização de Sistema Básico (NVS, Netif, EventLoop)
     esp_err_t ret = nvs_flash_init();
@@ -246,72 +255,23 @@ void app_main(void)
     gpio_set_direction(GPIO_NUM_15, GPIO_MODE_OUTPUT);
     keep_pins_in_sleep();
 
-#if BOOT_LED_ON_MS > 0
-    /* LED de risco aceso ao ligar: mostra que a placa ligou. Fica antes do
-     * radio, para nao somar com o pico do Thread. Se a placa entrar em loop
-     * de brownout, o LED pisca a cada reinicio (da para ver sem o monitor). */
-    gpio_set_level(GPIO_NUM_15, AUDIO_LED_ON_LEVEL);
-    vTaskDelay(pdMS_TO_TICKS(BOOT_LED_ON_MS));
-#if !LED_SEMPRE_ACESO
-    gpio_set_level(GPIO_NUM_15, !AUDIO_LED_ON_LEVEL);
-#endif
-#endif
-
-    /* =====================================================================
-     *  INICIALIZACAO POR ETAPAS
-     *  Na placa atual, alimentada pela bateria via diodo, o 3V3 fica no limite
-     *  do brownout. Se o primeiro TX do Thread, a inicializacao dos sensores
-     *  e a captura/IA comecarem juntos, a soma dos picos derruba o ESP
-     *  (brownout em loop ~0,4 s apos o boot). Cada bloco entra sozinho e
-     *  espera o anterior estabilizar.
-     *    Etapa 1: base (NVS, I2C, GPIO19 liga a placa de sensores) -> acima
-     *    Etapa 2: Thread entra na rede (e MQTT conecta) com o resto parado
-     *    Etapa 3: sensores
-     *    Etapa 4: audio + IA
-     * ===================================================================== */
-
-    /* Task de alerta: so filas e um semaforo (sem carga eletrica). Precisa
-     * existir antes dos sensores (portao) e da IA (callback de risco). */
+    // Inicialização dos Sensores
+    ESP_LOGI(TAG, "Inicializando Sensores...");
+    // if (dps310_init(bus_handle) != ESP_OK) ESP_LOGE(TAG, "Falha DPS310");
+    // if (sgp41_init(bus_handle) != ESP_OK) ESP_LOGE(TAG, "Falha SGP41");
+    // if (veml7700_init(bus_handle) != ESP_OK) ESP_LOGE(TAG, "Falha VEML7700");
+    // if (as7341_init(bus_handle) != ESP_OK) ESP_LOGE(TAG, "Falha AS7341");
+    // if (sht40_init(bus_handle) != ESP_OK) ESP_LOGE(TAG, "Falha SHT40");
+    // if (mic_ics43434_init() != ESP_OK) ESP_LOGE(TAG, "Falha ICS43434");
+    // Inicializa o microfone e o pipeline de audio TinyML antes das demais tasks.
+    // A task de audio permanece como a unica leitora do I2S.
+    // A task de alerta precisa existir antes da IA comecar a inferir.
     ESP_LOGI(TAG, "Iniciando task de alerta de risco...");
     if (risk_alert_start() != ESP_OK) {
         ESP_LOGE(TAG, "Falha ao iniciar alerta de risco");
     }
 
-    /* Deixa os capacitores da placa de sensores carregarem (inrush do TPS22918). */
-    vTaskDelay(pdMS_TO_TICKS(BOOT_POWER_SETTLE_MS));
-
-#if APP_ENABLE_THREAD
-    ESP_LOGI(TAG, "[Etapa 2] Thread: entrando na rede (ate %d s), resto parado...",
-             BOOT_THREAD_ATTACH_TIMEOUT_MS / 1000);
-    ot_boot_events_init();
-    xTaskCreate(ot_task_worker, "ot_task", 10240, xTaskGetCurrentTaskHandle(), 5, NULL);
-    if (ot_wait_attached(BOOT_THREAD_ATTACH_TIMEOUT_MS)) {
-        ESP_LOGI(TAG, "[Etapa 2] Thread conectado; aguardando o MQTT (ate %d s)...",
-                 BOOT_MQTT_CONNECT_TIMEOUT_MS / 1000);
-        for (int waited = 0; !mqtt_is_connected() && waited < BOOT_MQTT_CONNECT_TIMEOUT_MS;
-             waited += 100) {
-            vTaskDelay(pdMS_TO_TICKS(100));
-        }
-        ESP_LOGI(TAG, "[Etapa 2] MQTT %s", mqtt_is_connected() ? "conectado" : "ainda nao conectou (segue em segundo plano)");
-    } else {
-        ESP_LOGW(TAG, "[Etapa 2] Thread nao conectou em %d s; seguindo (continua tentando em segundo plano)",
-                 BOOT_THREAD_ATTACH_TIMEOUT_MS / 1000);
-    }
-    vTaskDelay(pdMS_TO_TICKS(BOOT_STAGE_GAP_MS));
-#else
-    /* Radio desligado: sem Thread e sem MQTT (dados so no serial). */
-    ESP_LOGW(TAG, "Thread DESATIVADO (APP_ENABLE_THREAD=0): radio desligado, MQTT nao sera usado");
-#endif
-
-    ESP_LOGI(TAG, "[Etapa 3] Sensores...");
-    if (sensor_task_start(bus_handle, APP_IS_PRODUTO) != ESP_OK) {
-        ESP_LOGE(TAG, "Falha ao criar task de sensores");
-    }
-    vTaskDelay(pdMS_TO_TICKS(BOOT_SENSORS_SETTLE_MS));
-
-    /* A task de audio permanece como a unica leitora do I2S. */
-    ESP_LOGI(TAG, "[Etapa 4] Audio + IA (TinyML)...");
-    power_management_init(CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ);   /* IA precisa de 160 MHz */
+    ESP_LOGI(TAG, "Inicializando audio TinyML...");
     const audio_ml_config_t audio_cfg = {
         .duty_cycle = APP_IS_PRODUTO,       /* produto: dorme no silencio      */
         .usb_recording = !APP_IS_PRODUTO,   /* coleta: tools/record.py         */
@@ -322,11 +282,32 @@ void app_main(void)
     }
     keep_pins_in_sleep();   /* de novo: o I2S acabou de configurar os pinos 6/7 */
 
+    //Criação da Task do OpenThread
+#if APP_ENABLE_THREAD
+    ESP_LOGI(TAG, "Iniciando Task OpenThread...");
+    xTaskCreate(ot_task_worker, "ot_task", 10240, xTaskGetCurrentTaskHandle(), 5, NULL);
+#else
+    /* Radio desligado: sem Thread e sem MQTT (dados so no serial). */
+    ESP_LOGW(TAG, "Thread DESATIVADO (APP_ENABLE_THREAD=0): radio desligado, MQTT nao sera usado");
+#endif
+    
+    //Criação da Task de Aplicação (Sensores + MQTT)
+    ESP_LOGI(TAG, "Iniciando Task de Sensores...");
+    if (sensor_task_start(bus_handle, APP_IS_PRODUTO) != ESP_OK) {
+        ESP_LOGE(TAG, "Falha ao criar task de sensores");
+    }
+
 #if APP_POWER_TEST
     if (power_test_start() != ESP_OK) {
         ESP_LOGE(TAG, "Falha ao iniciar o teste de energia");
     }
 #endif
+
+    if (PULSE_GPIO != GPIO_NUM_NC) {
+        xTaskCreate(pulse_task, "gpio_pulse", 2048, NULL, 4, NULL);
+    } else {
+        ESP_LOGW(TAG, "Pulso periodico desligado: defina PULSE_GPIO no main.c");
+    }
 
     ESP_LOGI(TAG, "Main finalizada (Tasks rodando).");
 }
