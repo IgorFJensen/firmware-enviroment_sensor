@@ -121,7 +121,7 @@ static void power_management_init(void)
  *  usados: 5/6/7 (I2S), 15 (LED), 19 (VCC sensores), 21/22 (I2C),
  *  12/13 (USB) e 8/9 (strapping).
  * ===================================================================== */
-#define PULSE_GPIO          GPIO_NUM_NC  /* <<< ex.: GPIO_NUM_4 */
+#define PULSE_GPIO          GPIO_NUM_2   /* GPIO2 (ADC1_CH2), usado so como saida digital */
 #define PULSE_PERIOD_MS     20000        /* um pulso a cada 20 s       */
 #define PULSE_WIDTH_MS      100          /* duracao do pulso           */
 #define PULSE_ACTIVE_LEVEL  1            /* 1 = pulso em nivel alto    */
