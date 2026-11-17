@@ -5,7 +5,12 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 
+#include <inttypes.h>
+#include <stdio.h>
+
 #include "esp_log.h"
+#include "esp_pm.h"
+#include "esp_timer.h"
 #include "mqtt_client.h"
 
 static const char *TAG = "MQTT_HANDLER";
@@ -16,6 +21,18 @@ static const char *TAG = "MQTT_HANDLER";
 #define MQTT_CLIENT_ID   "esp32_thread"
 #define MQTT_STATE_TOPIC "sensors/data"
 #define MQTT_ALERT_TOPIC "sensors/alert"
+#define MQTT_STATUS_TOPIC "sensors/status"
+
+/* Keep-alive do boost do IP5306 (ver boost_keepalive_task) */
+#ifndef BOOST_KEEPALIVE_S
+#define BOOST_KEEPALIVE_S        25     /* < 32 s do IP5306                  */
+#endif
+#ifndef BOOST_KEEPALIVE_HOLD_MS
+#define BOOST_KEEPALIVE_HOLD_MS  1000   /* CPU no maximo durante o pulso     */
+#endif
+#if BOOST_KEEPALIVE_S > 0
+static void boost_keepalive_task(void *arg);
+#endif
 
 #define MQTT_CONNECTED_BIT     BIT0
 #define MQTT_PUBLISHED_BIT     BIT1
@@ -190,6 +207,15 @@ void mqtt_app_start(void)
 
     s_mqtt_started = true;
     ESP_LOGI(TAG, "Cliente iniciado: %s", MQTT_BROKER_URI);
+
+#if BOOST_KEEPALIVE_S > 0
+    static bool keepalive_started = false;
+    if (!keepalive_started) {
+        keepalive_started = true;
+        xTaskCreate(boost_keepalive_task, "boost_ka", 3072, NULL, 2, NULL);
+        ESP_LOGW(TAG, "Keep-alive do boost: pulso a cada %d s em %s", BOOST_KEEPALIVE_S, MQTT_STATUS_TOPIC);
+    }
+#endif
 }
 
 bool mqtt_is_connected(void)
@@ -297,6 +323,53 @@ static esp_err_t publish_serialized(
     xSemaphoreGive(s_publish_mutex);
     return err;
 }
+
+/*
+ * MANTER O BOOST DO IP5306 LIGADO (teste): o IP5306 desliga a saida de 5 V
+ * quando a carga fica abaixo de ~45 mA por ~32 s. Com o EnvSens dormindo, o
+ * consumo medio e baixo e o boost cai; a placa passa a depender da bateria
+ * pelo diodo D7 e da brownout no proximo TX. Esta task gera um pulso de carga
+ * periodico: CPU no maximo + uma publicacao MQTT QoS 1 (TX, espera do PUBACK
+ * com polls rapidos) em sensors/status. O intervalo PRECISA ser menor que os
+ * ~32 s do IP5306. 0 desliga.
+ */
+
+#if BOOST_KEEPALIVE_S > 0
+static void boost_keepalive_task(void *arg)
+{
+    (void)arg;
+    esp_pm_lock_handle_t cpu_lock = NULL;
+    esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "boost_ka", &cpu_lock);
+    uint32_t n = 0;
+
+    while (1) {
+        vTaskDelay(pdMS_TO_TICKS(BOOST_KEEPALIVE_S * 1000));
+        if (cpu_lock != NULL) {
+            esp_pm_lock_acquire(cpu_lock);
+        }
+        const TickType_t t0 = xTaskGetTickCount();
+
+        if (s_mqtt_connected) {
+            char msg[128];
+            const int len = snprintf(msg, sizeof(msg),
+                                     "{\"device\":\"esp32c6_environment\",\"status\":\"alive\","
+                                     "\"n\":%" PRIu32 ",\"uptime_s\":%lld}",
+                                     ++n, (long long)(esp_timer_get_time() / 1000000));
+            const esp_err_t err = publish_serialized(MQTT_STATUS_TOPIC, msg, (size_t)len, 3000, NULL);
+            ESP_LOGI(TAG, "Pulso keep-alive do boost #%" PRIu32 ": %s", n, esp_err_to_name(err));
+        }
+
+        /* completa o tempo minimo do pulso com a CPU no maximo */
+        const TickType_t held = xTaskGetTickCount() - t0;
+        if (held < pdMS_TO_TICKS(BOOST_KEEPALIVE_HOLD_MS)) {
+            vTaskDelay(pdMS_TO_TICKS(BOOST_KEEPALIVE_HOLD_MS) - held);
+        }
+        if (cpu_lock != NULL) {
+            esp_pm_lock_release(cpu_lock);
+        }
+    }
+}
+#endif
 
 esp_err_t mqtt_publish_sensor_data(
     const char *payload,
