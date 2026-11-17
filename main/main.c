@@ -90,6 +90,12 @@ static const char *TAG = "MAIN";
 #ifndef BOOT_STAGE_GAP_MS
 #define BOOT_STAGE_GAP_MS             500    /* folga entre etapas                   */
 #endif
+#ifndef BOOT_LED_ON_MS
+#define BOOT_LED_ON_MS                1000   /* LED aceso ao ligar (0 desliga)       */
+#endif
+#ifndef AUDIO_LED_ON_LEVEL
+#define AUDIO_LED_ON_LEVEL            1      /* GPIO15 em 1 acende o LED             */
+#endif
 #ifndef BOOT_CPU_MAX_MHZ
 #define BOOT_CPU_MAX_MHZ              80     /* CPU limitada nas etapas 1-3          */
 #endif
@@ -236,6 +242,15 @@ void app_main(void)
     gpio_set_level(GPIO_NUM_15, 0);
     gpio_set_direction(GPIO_NUM_15, GPIO_MODE_OUTPUT);
     keep_pins_in_sleep();
+
+#if BOOT_LED_ON_MS > 0
+    /* LED de risco aceso ao ligar: mostra que a placa ligou. Fica antes do
+     * radio, para nao somar com o pico do Thread. Se a placa entrar em loop
+     * de brownout, o LED pisca a cada reinicio (da para ver sem o monitor). */
+    gpio_set_level(GPIO_NUM_15, AUDIO_LED_ON_LEVEL);
+    vTaskDelay(pdMS_TO_TICKS(BOOT_LED_ON_MS));
+    gpio_set_level(GPIO_NUM_15, !AUDIO_LED_ON_LEVEL);
+#endif
 
     /* =====================================================================
      *  INICIALIZACAO POR ETAPAS
