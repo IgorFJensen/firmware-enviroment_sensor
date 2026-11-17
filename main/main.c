@@ -93,6 +93,9 @@ static const char *TAG = "MAIN";
 #ifndef BOOT_LED_ON_MS
 #define BOOT_LED_ON_MS                1000   /* LED aceso ao ligar (0 desliga)       */
 #endif
+#ifndef LED_SEMPRE_ACESO
+#define LED_SEMPRE_ACESO              1      /* TESTE: LED aceso 100% (igual em audio_ml.c) */
+#endif
 #ifndef AUDIO_LED_ON_LEVEL
 #define AUDIO_LED_ON_LEVEL            1      /* GPIO15 em 1 acende o LED             */
 #endif
@@ -249,7 +252,9 @@ void app_main(void)
      * de brownout, o LED pisca a cada reinicio (da para ver sem o monitor). */
     gpio_set_level(GPIO_NUM_15, AUDIO_LED_ON_LEVEL);
     vTaskDelay(pdMS_TO_TICKS(BOOT_LED_ON_MS));
+#if !LED_SEMPRE_ACESO
     gpio_set_level(GPIO_NUM_15, !AUDIO_LED_ON_LEVEL);
+#endif
 #endif
 
     /* =====================================================================
