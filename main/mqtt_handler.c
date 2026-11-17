@@ -7,6 +7,7 @@
 
 #include "esp_log.h"
 #include "mqtt_client.h"
+#include "system_init.h"
 
 static const char *TAG = "MQTT_HANDLER";
 
@@ -27,6 +28,20 @@ static EventGroupHandle_t s_mqtt_events = NULL;
 static SemaphoreHandle_t s_publish_mutex = NULL;
 static volatile bool s_mqtt_connected = false;
 static bool s_mqtt_started = false;
+
+/*
+ * Poll rapido enquanto o MQTT nao esta conectado (TCP + CONNACK precisam de
+ * respostas do broker). Um voto so, ligado/desligado pelos eventos.
+ */
+static volatile bool s_connect_vote = false;
+
+static void set_connect_vote(bool on)
+{
+    if (on != s_connect_vote) {
+        s_connect_vote = on;
+        thread_poll_fast(on);
+    }
+}
 
 /*
  * Ultimos msg_id confirmados (PUBACK). Antes qualquer PUBACK liberava a espera:
@@ -82,6 +97,7 @@ static void mqtt_event_handler(
             xEventGroupClearBits(s_mqtt_events, MQTT_DISCONNECTED_BIT);
             xEventGroupSetBits(s_mqtt_events, MQTT_CONNECTED_BIT);
         }
+        set_connect_vote(false);
         ESP_LOGI(TAG, "Conectado ao Broker MQTT");
         break;
 
@@ -91,6 +107,7 @@ static void mqtt_event_handler(
             xEventGroupClearBits(s_mqtt_events, MQTT_CONNECTED_BIT);
             xEventGroupSetBits(s_mqtt_events, MQTT_DISCONNECTED_BIT);
         }
+        set_connect_vote(true);
         ESP_LOGW(TAG, "Desconectado do Broker MQTT");
         break;
 
@@ -150,7 +167,13 @@ void mqtt_app_start(void)
         .credentials.username = MQTT_USERNAME,
         .credentials.client_id = MQTT_CLIENT_ID,
         .credentials.authentication.password = MQTT_PASSWORD,
-        .session.keepalive = 60,
+        /*
+         * Sem PINGREQ periodico: cada ping exigiria resposta do broker, que o
+         * SED so recebe no proximo poll (lento) -> retransmissoes do TCP e mais
+         * picos de radio. O EnvSens publica a cada 10 min e em alertas; se o
+         * link morrer, a publicacao falha/derruba o TCP e o cliente reconecta.
+         */
+        .session.disable_keepalive = true,
         /*
          * Reenvio de QoS 1 sem PUBACK. O padrao do esp-mqtt e 1 s, mas como
          * Sleepy End Device o PUBACK so chega no proximo poll (1 s): quase
@@ -180,9 +203,11 @@ void mqtt_app_start(void)
         return;
     }
 
+    set_connect_vote(true);
     err = esp_mqtt_client_start(s_mqtt_client);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Falha iniciando MQTT: %s", esp_err_to_name(err));
+        set_connect_vote(false);
         esp_mqtt_client_destroy(s_mqtt_client);
         s_mqtt_client = NULL;
         return;
@@ -202,7 +227,7 @@ bool mqtt_is_started(void)
     return s_mqtt_started;
 }
 
-static esp_err_t publish_and_wait(
+static esp_err_t publish_and_wait_inner(
     const char *topic,
     const char *payload,
     size_t len,
@@ -266,6 +291,20 @@ static esp_err_t publish_and_wait(
              msg_id,
              (unsigned long)timeout_ms);
     return ESP_ERR_TIMEOUT;
+}
+
+/* Poll rapido so durante o envio + espera do PUBACK. */
+static esp_err_t publish_and_wait(
+    const char *topic,
+    const char *payload,
+    size_t len,
+    uint32_t timeout_ms,
+    int *out_msg_id)
+{
+    thread_poll_fast(true);
+    const esp_err_t err = publish_and_wait_inner(topic, payload, len, timeout_ms, out_msg_id);
+    thread_poll_fast(false);
+    return err;
 }
 
 static esp_err_t publish_serialized(

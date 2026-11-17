@@ -2,6 +2,7 @@
 #include "esp_openthread.h"
 #include "esp_openthread_cli.h"
 #include "esp_openthread_netif_glue.h"
+#include "esp_openthread_lock.h"
 #include "esp_openthread_types.h"
 #include "openthread/cli.h"
 #include "openthread/instance.h"
@@ -136,14 +137,48 @@ static void openthread_state_changed_cb(otChangedFlags flags, void *ctx)
 
 /*
  * Sleepy End Device (SED): o receptor fica desligado e o EnvSens pergunta ao
- * roteador pai se ha mensagens a cada OT_POLL_PERIOD_MS. Transmissoes (dados
- * e alertas) saem na hora; so o que chega (PUBACK do MQTT, ping) espera o
- * proximo poll. 1 s mantem o QoS 1 dentro do timeout de 5 s do MQTT.
+ * roteador pai se ha mensagens a cada poll. Cada poll e um pico de radio de
+ * ~1 ms que, medido na bateria (boost do IP5306), chega a ~700 mA.
+ *
+ * O EnvSens nao assina nenhum topico: so recebe algo da rede quando ele
+ * mesmo pede (CONNACK, PUBACK, ACK do TCP). Por isso o poll e adaptativo:
+ *   - OT_POLL_SLOW_MS em repouso (poucos picos);
+ *   - OT_POLL_FAST_MS enquanto o MQTT conecta ou espera um PUBACK
+ *     (thread_poll_fast), para a resposta chegar rapido.
+ * O lento precisa ficar bem abaixo do child timeout do pai (240 s padrao).
  * Precisa de um roteador/border router Thread ligado na tomada como pai.
  */
-#ifndef OT_POLL_PERIOD_MS
-#define OT_POLL_PERIOD_MS 1000
+#ifndef OT_POLL_SLOW_MS
+#define OT_POLL_SLOW_MS 10000
 #endif
+#ifndef OT_POLL_FAST_MS
+#define OT_POLL_FAST_MS 500
+#endif
+
+static volatile bool s_sed_ready = false;
+static volatile int s_fast_votes = 0;
+
+static uint32_t current_poll_ms(void)
+{
+    return (s_fast_votes > 0) ? OT_POLL_FAST_MS : OT_POLL_SLOW_MS;
+}
+
+void thread_poll_fast(bool on)
+{
+    if (!s_sed_ready) {
+        /* Antes do OpenThread subir: so conta; configure_sleepy_end_device aplica. */
+        s_fast_votes += on ? 1 : (s_fast_votes > 0 ? -1 : 0);
+        return;
+    }
+    esp_openthread_lock_acquire(portMAX_DELAY);
+    const uint32_t before = current_poll_ms();
+    s_fast_votes += on ? 1 : (s_fast_votes > 0 ? -1 : 0);
+    const uint32_t after = current_poll_ms();
+    if (after != before) {
+        (void)otLinkSetPollPeriod(esp_openthread_get_instance(), after);
+    }
+    esp_openthread_lock_release();
+}
 
 static void configure_sleepy_end_device(otInstance *instance)
 {
@@ -152,12 +187,14 @@ static void configure_sleepy_end_device(otInstance *instance)
     mode.mDeviceType = false;     /* MTD: nunca vira roteador */
     mode.mNetworkData = false;    /* so os dados de rede estaveis */
 
-    const otError e1 = otLinkSetPollPeriod(instance, OT_POLL_PERIOD_MS);
+    const otError e1 = otLinkSetPollPeriod(instance, current_poll_ms());
     const otError e2 = otThreadSetLinkMode(instance, mode);
+    s_sed_ready = true;
     if (e1 != OT_ERROR_NONE || e2 != OT_ERROR_NONE) {
         ESP_LOGE("OT_INIT", "Falha configurando SED (poll %d, modo %d)", (int)e1, (int)e2);
     } else {
-        ESP_LOGI("OT_INIT", "Thread como Sleepy End Device, poll a cada %d ms", OT_POLL_PERIOD_MS);
+        ESP_LOGI("OT_INIT", "Thread como Sleepy End Device, poll %d ms (rapido %d ms so durante o MQTT)",
+                 OT_POLL_SLOW_MS, OT_POLL_FAST_MS);
     }
 }
 

@@ -1,6 +1,7 @@
 #ifndef SYSTEM_INIT_H
 #define SYSTEM_INIT_H
 
+#include <stdbool.h>
 #include "esp_err.h"
 #include "esp_openthread_types.h" // Necessário para os tipos dentro das macros
 
@@ -36,6 +37,10 @@ void ot_task_worker(void *aContext);
 // Save/Load Operational Dataset (para acelerar reconexão após deep-sleep)
 esp_err_t save_openthread_dataset(void);
 esp_err_t load_openthread_dataset(otOperationalDatasetTlvs *dataset);
+
+/* Poll rapido do Sleepy End Device enquanto alguem espera resposta da rede.
+ * Contado: cada thread_poll_fast(true) precisa de um thread_poll_fast(false). */
+void thread_poll_fast(bool on);
 #ifdef __cplusplus
 }
 #endif
