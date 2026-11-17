@@ -123,7 +123,7 @@ static void power_management_init(void)
  * ===================================================================== */
 #define PULSE_GPIO          GPIO_NUM_20  /* GPIO20 */
 #define PULSE_PERIOD_MS     20000        /* um pulso a cada 20 s       */
-#define PULSE_WIDTH_MS      100          /* duracao do pulso           */
+#define PULSE_WIDTH_MS      200          /* duracao do pulso           */
 #define PULSE_ACTIVE_LEVEL  1            /* 1 = pulso em nivel alto    */
 
 static void pulse_task(void *arg)
@@ -251,7 +251,7 @@ void app_main(void)
      */
     gpio_hold_en(GPIO_NUM_19);
     gpio_reset_pin(GPIO_NUM_15);
-    gpio_set_level(GPIO_NUM_15, 0);
+    gpio_set_level(GPIO_NUM_15, 1);   /* TESTE: LED aceso desde o boot (ver LED_SEMPRE_ACESO em audio_ml.c) */
     gpio_set_direction(GPIO_NUM_15, GPIO_MODE_OUTPUT);
     keep_pins_in_sleep();
 
