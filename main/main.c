@@ -312,7 +312,7 @@ void app_main(void)
 #endif
 
     if (PULSE_GPIO != GPIO_NUM_NC) {
-        xTaskCreate(pulse_task, "gpio_pulse", 2048, NULL, 4, NULL);
+        xTaskCreate(pulse_task, "gpio_pulse", 4096, NULL, 4, NULL);
     } else {
         ESP_LOGW(TAG, "Pulso periodico desligado: defina PULSE_GPIO no main.c");
     }
