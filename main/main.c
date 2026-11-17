@@ -146,8 +146,16 @@ static void pulse_task(void *arg)
             esp_pm_lock_acquire(no_sleep);   /* largura exata, sem dormir no meio */
         }
         gpio_set_level(pin, PULSE_ACTIVE_LEVEL);
+        gpio_set_level(GPIO_NUM_15, 1);          /* LED acende junto com o pulso */
         vTaskDelay(pdMS_TO_TICKS(PULSE_WIDTH_MS));
         gpio_set_level(pin, !PULSE_ACTIVE_LEVEL);
+
+        /* Apaga o LED, a menos que o risco esteja ativo (ai ele fica aceso). */
+        audio_ml_risk_status_t st = {0};
+        const bool risco = (audio_ml_get_risk_status(&st) == ESP_OK) && st.risk_active;
+        if (!risco) {
+            gpio_set_level(GPIO_NUM_15, 0);
+        }
         if (no_sleep != NULL) {
             esp_pm_lock_release(no_sleep);
         }
@@ -251,7 +259,7 @@ void app_main(void)
      */
     gpio_hold_en(GPIO_NUM_19);
     gpio_reset_pin(GPIO_NUM_15);
-    gpio_set_level(GPIO_NUM_15, 1);   /* TESTE: LED aceso desde o boot (ver LED_SEMPRE_ACESO em audio_ml.c) */
+    gpio_set_level(GPIO_NUM_15, 0);
     gpio_set_direction(GPIO_NUM_15, GPIO_MODE_OUTPUT);
     keep_pins_in_sleep();
 
