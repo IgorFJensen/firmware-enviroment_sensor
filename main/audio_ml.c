@@ -148,6 +148,12 @@ static TaskHandle_t s_infer_task_handle = NULL;
 
 static QueueHandle_t s_free_buffers = NULL;
 static QueueHandle_t s_ready_buffers = NULL;
+/*
+ * [SONO-TAREFAS] Indice falso posto em s_ready_buffers por audio_ml_pause()
+ * so para acordar a inferencia (que agora espera ate 10 s por uma janela).
+ * Nunca e devolvido para s_free_buffers.
+ */
+#define AUDIO_WAKE_INDEX 0xFFu
 
 static int16_t *s_pcm_windows = NULL;
 
@@ -424,7 +430,8 @@ static void audio_infer_task(void *arg)
                     xQueueReceive(
                         s_ready_buffers,
                         &buffer_index,
-                        0) == pdTRUE) {
+                        0) == pdTRUE &&
+                    buffer_index != AUDIO_WAKE_INDEX) {
                     xQueueSend(
                         s_free_buffers,
                         &buffer_index,
@@ -438,12 +445,20 @@ static void audio_infer_task(void *arg)
             continue;
         }
 
-        /* 250 ms (antes 20): acordar 50x/s impedia o light sleep. */
+        /*
+         * [SONO-TAREFAS] Espera a proxima janela por ate 10 s (antes 250 ms:
+         * 4 acordares/s a toa na escuta em ciclos, quando nao chega audio).
+         * 10 s fica abaixo do watchdog (30 s). Pedido de pausa acorda na hora
+         * pelo AUDIO_WAKE_INDEX. Para voltar: pdMS_TO_TICKS(250).
+         */
         if (xQueueReceive(
                 s_ready_buffers,
                 &buffer_index,
-                pdMS_TO_TICKS(250)) != pdTRUE) {
+                pdMS_TO_TICKS(10000)) != pdTRUE) {
             continue;
+        }
+        if (buffer_index == AUDIO_WAKE_INDEX) {
+            continue;   /* so acordou para ver a pausa */
         }
 
         ++received_windows;
@@ -607,6 +622,7 @@ static void stream_push(const int32_t *raw, size_t samples)
 /* Pedidos vindos do PC; a tarefa de envio e quem imprime as respostas. */
 static volatile bool s_stream_req_start = false;
 static volatile bool s_stream_req_stop = false;
+static TaskHandle_t s_stream_task_handle = NULL;
 
 static void audio_stream_task(void *arg)
 {
@@ -632,8 +648,16 @@ static void audio_stream_task(void *arg)
             printf("AUDSTOP,%lu,%lu\n", (unsigned long)s_stream_seq,
                    (unsigned long)s_stream_dropped);
         }
-        /* Sem gravacao, acorda so 2x/s para ver os pedidos do PC. */
-        if (xQueueReceive(s_stream_queue, &chunk, pdMS_TO_TICKS(s_stream_on ? 50 : 500)) != pdTRUE) {
+        /*
+         * [SONO-TAREFAS] Sem gravacao, dorme ate a tarefa de comandos avisar
+         * ("S"/"X"). Antes acordava 2x/s so para conferir.
+         * Para voltar: tirar este if (o xQueueReceive usava 500 ms parado).
+         */
+        if (!s_stream_on) {
+            (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+            continue;
+        }
+        if (xQueueReceive(s_stream_queue, &chunk, pdMS_TO_TICKS(50)) != pdTRUE) {
             continue;
         }
         if (!s_stream_on) {
@@ -655,13 +679,20 @@ static void audio_stream_cmd_task(void *arg)
         const int c = fgetc(stdin);
         if (c == EOF) {
             clearerr(stdin);
-            vTaskDelay(pdMS_TO_TICKS(200));   /* antes 20 ms: impedia o light sleep */
+            /* [SONO-TAREFAS] 1 s (antes 200 ms): a gravacao comeca ate 1 s
+             * depois do "S". Para voltar: 200. */
+            vTaskDelay(pdMS_TO_TICKS(1000));
             continue;
         }
         if (c == 'S') {
             s_stream_req_start = true;
         } else if (c == 'X') {
             s_stream_req_stop = true;
+        } else {
+            continue;
+        }
+        if (s_stream_task_handle != NULL) {
+            xTaskNotifyGive(s_stream_task_handle);
         }
     }
 }
@@ -1134,7 +1165,7 @@ esp_err_t audio_ml_start(const audio_ml_config_t *config)
         ESP_LOGI(TAG, "Gravacao de audio pelo USB desligada");
     } else if ((s_stream_queue = xQueueCreate(AUDIO_ML_STREAM_QUEUE_LEN, sizeof(stream_chunk_t))) == NULL ||
         xTaskCreate(audio_stream_task, "audio_stream", AUDIO_ML_STREAM_STACK,
-                    NULL, AUDIO_ML_STREAM_PRIORITY, NULL) != pdPASS ||
+                    NULL, AUDIO_ML_STREAM_PRIORITY, &s_stream_task_handle) != pdPASS ||
         xTaskCreate(audio_stream_cmd_task, "audio_cmd", 4096,
                     NULL, AUDIO_ML_STREAM_PRIORITY, NULL) != pdPASS) {
         ESP_LOGW(TAG, "Gravacao de audio indisponivel (sem memoria)");
@@ -1191,6 +1222,12 @@ esp_err_t audio_ml_pause(uint32_t timeout_ms)
     ++s_pause_depth;
     s_pause_requested = true;
     portEXIT_CRITICAL(&s_pause_mux);
+
+    /* [SONO-TAREFAS] Acorda a inferencia, que pode estar esperando ate 10 s. */
+    if (s_ready_buffers != NULL) {
+        const uint8_t wake = AUDIO_WAKE_INDEX;
+        (void)xQueueSendToFront(s_ready_buffers, &wake, 0);
+    }
 
     const TickType_t start = xTaskGetTickCount();
     const TickType_t timeout_ticks = pdMS_TO_TICKS(timeout_ms);
