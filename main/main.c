@@ -116,15 +116,29 @@ static void power_management_init(void)
 /* =====================================================================
  *  PULSO PERIODICO NUM GPIO (TESTE)
  *  >>> DEFINA O PINO EM PULSE_GPIO <<<  (GPIO_NUM_NC = desligado)
- *  Gera um pulso de PULSE_WIDTH_MS a cada PULSE_PERIOD_MS, inclusive com a
- *  placa em light sleep (o pino mantem o nivel no sono). Evite os pinos ja
+ *  Gera um pulso de PULSE_WIDTH_MS:
+ *   - na escuta em ciclos: junto de uma janela do microfone a cada 4
+ *     (~17 s), quando o chip ja esta acordado (audio_ml_duty_window_hook);
+ *   - na escuta continua: a cada PULSE_PERIOD_MS (o timer reinicia a cada
+ *     pulso, entao nos ciclos ele nao dispara sozinho).
+ *  O pino mantem o nivel no light sleep. Evite os pinos ja
  *  usados: 5/6/7 (I2S), 15 (LED), 19 (VCC sensores), 21/22 (I2C),
  *  12/13 (USB) e 8/9 (strapping).
  * ===================================================================== */
 #define PULSE_GPIO          GPIO_NUM_20  /* GPIO20 */
-#define PULSE_PERIOD_MS     20000        /* um pulso a cada 20 s       */
+#define PULSE_PERIOD_MS     20000        /* escuta continua: a cada 20 s */
 #define PULSE_WIDTH_MS      200          /* duracao do pulso           */
 #define PULSE_ACTIVE_LEVEL  1            /* 1 = pulso em nivel alto    */
+
+static TaskHandle_t s_pulse_task = NULL;
+
+/* Escuta em ciclos: pulso junto da janela do microfone (~17 s). */
+void audio_ml_duty_window_hook(void)
+{
+    if (s_pulse_task != NULL) {
+        xTaskNotifyGive(s_pulse_task);
+    }
+}
 
 static void pulse_task(void *arg)
 {
@@ -137,11 +151,12 @@ static void pulse_task(void *arg)
     gpio_set_level(pin, !PULSE_ACTIVE_LEVEL);
     gpio_set_direction(pin, GPIO_MODE_OUTPUT);
     gpio_sleep_sel_dis(pin);   /* mantem o nivel durante o light sleep */
-    ESP_LOGW(TAG, "Pulso no GPIO%d: %d ms a cada %d ms", (int)pin, PULSE_WIDTH_MS, PULSE_PERIOD_MS);
+    ESP_LOGW(TAG, "Pulso no GPIO%d: %d ms (ciclos: com o mic a cada 4 janelas; continua: %d ms)",
+             (int)pin, PULSE_WIDTH_MS, PULSE_PERIOD_MS);
 
-    TickType_t last = xTaskGetTickCount();
     while (1) {
-        vTaskDelayUntil(&last, pdMS_TO_TICKS(PULSE_PERIOD_MS));
+        /* Acorda pelo gancho da escuta em ciclos ou, sem ele, apos 20 s. */
+        (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(PULSE_PERIOD_MS));
         if (no_sleep != NULL) {
             esp_pm_lock_acquire(no_sleep);   /* largura exata, sem dormir no meio */
         }
@@ -159,6 +174,7 @@ static void pulse_task(void *arg)
         if (no_sleep != NULL) {
             esp_pm_lock_release(no_sleep);
         }
+        (void)ulTaskNotifyTake(pdTRUE, 0);   /* descarta gancho que chegou durante o pulso */
     }
 }
 
@@ -312,7 +328,7 @@ void app_main(void)
 #endif
 
     if (PULSE_GPIO != GPIO_NUM_NC) {
-        xTaskCreate(pulse_task, "gpio_pulse", 4096, NULL, 4, NULL);
+        xTaskCreate(pulse_task, "gpio_pulse", 4096, NULL, 4, &s_pulse_task);
     } else {
         ESP_LOGW(TAG, "Pulso periodico desligado: defina PULSE_GPIO no main.c");
     }

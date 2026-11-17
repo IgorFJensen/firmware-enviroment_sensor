@@ -11,7 +11,7 @@
  * ouvindo; com som, escuta continua com a IA (minimo 15 s, volta aos ciclos
  * apos 30 s sem voz). Com o microfone desligado o ESP entra em light sleep:
  * a RAM fica ligada, entao as tarefas, o indice VOC e a conexao Thread
- * (Sleepy End Device, poll de 20 s, ~17 s junto da escuta nos ciclos; 0,5 s durante o MQTT) continuam.
+ * (Sleepy End Device, poll de 5 min; 0,5 s durante o MQTT) continuam.
  *
  * Deep sleep foi testado e removido (teste 3, 15/10): economizava so 0,11 mA
  * (o piso de ~0,76 mA e da placa, nao do ESP), reiniciava o chip a cada

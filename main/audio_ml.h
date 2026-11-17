@@ -68,6 +68,10 @@ typedef void (*audio_ml_risk_callback_t)(bool risk_active, void *ctx);
 /** Registra o callback de mudanca de risco. Passe NULL para remover. */
 void audio_ml_set_risk_callback(audio_ml_risk_callback_t callback, void *ctx);
 
+/* Chamado pela escuta em ciclos a cada ~17 s (4 janelas), com o chip ja
+ * acordado. Implementacao opcional (simbolo fraco em audio_ml.c). */
+void audio_ml_duty_window_hook(void);
+
 #ifdef __cplusplus
 }
 #endif

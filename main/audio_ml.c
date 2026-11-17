@@ -21,7 +21,6 @@
 
 #include "mic_ics43434.h"
 #include "power_test.h"
-#include "system_init.h"
 #include "tinyml_runtime.h"
 
 static const char *TAG = "AUDIO_ML";
@@ -723,14 +722,16 @@ static bool no_interest_for_hold(void)
 }
 
 /*
- * Poll do radio Thread sincronizado com a escuta: a cada
- * AUDIO_DUTY_POLL_EVERY janelas ligadas (~4,25 s cada, ~17 s com 4) o
- * EnvSens consulta o pai logo ao religar o microfone, quando o chip ja esta
- * acordado. O poll automatico do OpenThread (20 s, OT_POLL_SLOW_MS) e
- * reiniciado a cada consulta, entao nos ciclos ele nao dispara sozinho; na
- * escuta continua continua valendo os 20 s.
+ * Gancho da escuta em ciclos: chamado a cada AUDIO_DUTY_HOOK_EVERY janelas
+ * ligadas (~4,25 s cada, ~17 s com 4), logo ao religar o microfone, quando o
+ * chip ja esta acordado. O main.c usa para o pulso do GPIO20. Fraco: sem
+ * implementacao, nao faz nada.
  */
-#define AUDIO_DUTY_POLL_EVERY        4
+#define AUDIO_DUTY_HOOK_EVERY        4
+
+__attribute__((weak)) void audio_ml_duty_window_hook(void)
+{
+}
 
 /*
  * Microfone desligado por AUDIO_DUTY_OFF_MS (o chip pode dormir), depois
@@ -740,7 +741,7 @@ static bool no_interest_for_hold(void)
  */
 static void duty_mic_off_period(int32_t *raw_buffer)
 {
-    static unsigned s_windows_since_poll = 0;
+    static unsigned s_windows_since_hook = 0;
 
     mic_ics43434_set_enabled(false);
     esp_task_wdt_reset();
@@ -750,9 +751,9 @@ static void duty_mic_off_period(int32_t *raw_buffer)
     esp_task_wdt_reset();
     mic_ics43434_set_enabled(true);
 
-    if (++s_windows_since_poll >= AUDIO_DUTY_POLL_EVERY) {
-        s_windows_since_poll = 0;
-        thread_poll_now();
+    if (++s_windows_since_hook >= AUDIO_DUTY_HOOK_EVERY) {
+        s_windows_since_hook = 0;
+        audio_ml_duty_window_hook();
     }
 
     for (int i = 0; i < AUDIO_DUTY_WARMUP_CHUNKS; ++i) {
