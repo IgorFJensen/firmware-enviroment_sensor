@@ -10,6 +10,7 @@
 #include "esp_log.h"
 #include "esp_event.h"
 #include "esp_netif.h"
+#include <inttypes.h>
 #include "esp_vfs_eventfd.h"
 #include "nvs_flash.h"
 #include "esp_sleep.h"
@@ -189,17 +190,14 @@ static void keep_pins_in_sleep(void)
 
 void app_main(void)
 {
-    esp_sleep_wakeup_cause_t wakeup_cause = esp_sleep_get_wakeup_cause();
-    switch (wakeup_cause) {
-        case ESP_SLEEP_WAKEUP_TIMER:
-            ESP_LOGI(TAG, "Acordado por timer de deep sleep");
-            break;
-        case ESP_SLEEP_WAKEUP_UNDEFINED:
-            ESP_LOGI(TAG, "Boot normal (não foi deep sleep)");
-            break;
-        default:
-            ESP_LOGI(TAG, "Boot com causa de wakeup: %d", wakeup_cause);
-            break;
+    /* ESP-IDF 6.x: as causas de wakeup vem como mascara de bits. */
+    const uint32_t wakeup_causes = esp_sleep_get_wakeup_causes();
+    if (wakeup_causes & BIT(ESP_SLEEP_WAKEUP_TIMER)) {
+        ESP_LOGI(TAG, "Acordado por timer de deep sleep");
+    } else if (wakeup_causes == 0 || wakeup_causes == BIT(ESP_SLEEP_WAKEUP_UNDEFINED)) {
+        ESP_LOGI(TAG, "Boot normal (não foi deep sleep)");
+    } else {
+        ESP_LOGI(TAG, "Boot com causas de wakeup: 0x%08" PRIx32, wakeup_causes);
     }
     /* Motivo do ultimo reset: ajuda a achar reinicios inesperados */
     const esp_reset_reason_t rr = esp_reset_reason();
