@@ -15,7 +15,7 @@
 #include <stdint.h>
 
 #ifndef APP_TESTE_CASA
-#define APP_TESTE_CASA 1
+#define APP_TESTE_CASA 0
 #endif
 
 #if APP_TESTE_CASA
