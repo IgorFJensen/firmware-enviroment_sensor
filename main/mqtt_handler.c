@@ -167,13 +167,7 @@ void mqtt_app_start(void)
         .credentials.username = MQTT_USERNAME,
         .credentials.client_id = MQTT_CLIENT_ID,
         .credentials.authentication.password = MQTT_PASSWORD,
-        /*
-         * Sem PINGREQ periodico: cada ping exigiria resposta do broker, que o
-         * SED so recebe no proximo poll (lento) -> retransmissoes do TCP e mais
-         * picos de radio. O EnvSens publica a cada 10 min e em alertas; se o
-         * link morrer, a publicacao falha/derruba o TCP e o cliente reconecta.
-         */
-        .session.disable_keepalive = true,
+        .session.keepalive = 60,   /* develop/igor: ping normal, placa na tomada */
         /*
          * Reenvio de QoS 1 sem PUBACK. O padrao do esp-mqtt e 1 s, mas como
          * Sleepy End Device o PUBACK so chega no proximo poll (1 s): quase

@@ -136,77 +136,33 @@ static void openthread_state_changed_cb(otChangedFlags flags, void *ctx)
 #define OT_TX_POWER_DBM 10
 #endif
 
-/*
- * Sleepy End Device (SED): o receptor fica desligado e o EnvSens pergunta ao
- * roteador pai se ha mensagens a cada poll. Cada poll e um pico de radio de
- * ~1 ms que, medido na bateria (boost do IP5306), chega a ~700 mA.
- *
- * O EnvSens nao assina nenhum topico: so recebe algo da rede quando ele
- * mesmo pede (CONNACK, PUBACK, ACK do TCP). Por isso o poll e adaptativo:
- *   - OT_POLL_SLOW_MS em repouso: o minimo para o pai nao esquecer o filho;
- *   - OT_POLL_FAST_MS enquanto o MQTT conecta ou espera um PUBACK
- *     (thread_poll_fast), para a resposta chegar rapido.
- * O lento precisa ficar bem abaixo do child timeout (OT_CHILD_TIMEOUT_S,
- * pedido pelo proprio EnvSens ao entrar na rede; o padrao seria 240 s). Os
- * envios (lote a cada 10 min, alertas) tambem contam como sinal de vida.
- * A checagem de supervisao do lado do filho fica desligada: com polls tao
- * espacados ela geraria Child Update Requests extras.
- * Custo: se o pai reiniciar, o EnvSens pode levar ate ~1 poll lento para
- * perceber e reentrar na rede.
- * Precisa de um roteador/border router Thread ligado na tomada como pai.
- */
-#ifndef OT_POLL_SLOW_MS
-#define OT_POLL_SLOW_MS 300000      /* 5 min */
-#endif
-#ifndef OT_CHILD_TIMEOUT_S
-#define OT_CHILD_TIMEOUT_S 1200     /* 20 min = 4 polls lentos de folga */
-#endif
-#ifndef OT_POLL_FAST_MS
-#define OT_POLL_FAST_MS 500
-#endif
-
 static volatile bool s_sed_ready = false;
-static volatile int s_fast_votes = 0;
 
-static uint32_t current_poll_ms(void)
-{
-    return (s_fast_votes > 0) ? OT_POLL_FAST_MS : OT_POLL_SLOW_MS;
-}
-
+/* develop/igor: radio sempre ouvindo, nao ha poll para acelerar. Mantida
+ * para o mqtt_handler continuar igual ao da versao de bateria. */
 void thread_poll_fast(bool on)
 {
-    if (!s_sed_ready) {
-        /* Antes do OpenThread subir: so conta; configure_sleepy_end_device aplica. */
-        s_fast_votes += on ? 1 : (s_fast_votes > 0 ? -1 : 0);
-        return;
-    }
-    esp_openthread_lock_acquire(portMAX_DELAY);
-    const uint32_t before = current_poll_ms();
-    s_fast_votes += on ? 1 : (s_fast_votes > 0 ? -1 : 0);
-    const uint32_t after = current_poll_ms();
-    if (after != before) {
-        (void)otLinkSetPollPeriod(esp_openthread_get_instance(), after);
-    }
-    esp_openthread_lock_release();
+    (void)on;
 }
 
-static void configure_sleepy_end_device(otInstance *instance)
+static void configure_end_device(otInstance *instance)
 {
+    /*
+     * develop/igor: placa na tomada -> Minimal End Device com o radio sempre
+     * ouvindo (rx-on-when-idle). Sem polls: as mensagens do roteador (C5)
+     * chegam na hora e a placa percebe na hora se o pai sumir.
+     */
     otLinkModeConfig mode = {0};
-    mode.mRxOnWhenIdle = false;   /* radio dorme entre polls */
-    mode.mDeviceType = false;     /* MTD: nunca vira roteador */
-    mode.mNetworkData = false;    /* so os dados de rede estaveis */
+    mode.mRxOnWhenIdle = true;    /* radio sempre ligado */
+    mode.mDeviceType = false;     /* MTD: nao vira roteador */
+    mode.mNetworkData = true;     /* dados de rede completos */
 
-    otThreadSetChildTimeout(instance, OT_CHILD_TIMEOUT_S);
-    otChildSupervisionSetCheckTimeout(instance, 0);
-    const otError e1 = otLinkSetPollPeriod(instance, current_poll_ms());
-    const otError e2 = otThreadSetLinkMode(instance, mode);
+    const otError e = otThreadSetLinkMode(instance, mode);
     s_sed_ready = true;
-    if (e1 != OT_ERROR_NONE || e2 != OT_ERROR_NONE) {
-        ESP_LOGE("OT_INIT", "Falha configurando SED (poll %d, modo %d)", (int)e1, (int)e2);
+    if (e != OT_ERROR_NONE) {
+        ESP_LOGE("OT_INIT", "Falha configurando o modo Thread (%d)", (int)e);
     } else {
-        ESP_LOGI("OT_INIT", "Thread como Sleepy End Device, poll %d s (rapido %d ms so durante o MQTT), child timeout %d s",
-                 OT_POLL_SLOW_MS / 1000, OT_POLL_FAST_MS, OT_CHILD_TIMEOUT_S);
+        ESP_LOGI("OT_INIT", "Thread como Minimal End Device (radio sempre ouvindo)");
     }
 }
 
@@ -304,7 +260,7 @@ void ot_task_worker(void *aContext)
 
 #endif /* APP_TESTE_CASA */
 
-    configure_sleepy_end_device(esp_openthread_get_instance());
+    configure_end_device(esp_openthread_get_instance());
 
     // If a valid dataset was acquired from any of the sources, start the network
     if (dataset_ready) {

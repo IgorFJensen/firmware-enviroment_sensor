@@ -38,6 +38,10 @@ static const char *TAG = "MAIN";
 
 /* ============================================================================
  *  CONFIGURACAO DO ENVSENS: escolha o MODO e se o Thread fica ligado.
+ *
+ *  BRANCH develop/igor (EnvSens Casa): placa na tomada, modo COLETA por
+ *  padrao, sem light sleep, CPU fixa, Thread com radio sempre ouvindo e
+ *  rede de casa (C5). O modo PRODUTO continua aqui so como referencia.
  * ============================================================================
  *
  *  APP_MODE_COLETA (1): para coletar dados e testar com o PC.
@@ -66,7 +70,7 @@ static const char *TAG = "MAIN";
 #define APP_MODE_PRODUTO   2
 
 #ifndef APP_MODE
-#define APP_MODE           APP_MODE_PRODUTO   /* 1 coleta / 2 produto */
+#define APP_MODE           APP_MODE_COLETA    /* develop/igor: casa, na tomada: leitura continua */
 #endif
 
 #ifndef APP_ENABLE_THREAD
@@ -95,12 +99,14 @@ i2c_master_bus_handle_t bus_handle;
 static void power_management_init(void)
 {
 #if CONFIG_PM_ENABLE
+    /*
+     * develop/igor: placa na tomada. CPU fixa no maximo e sem light sleep:
+     * leitura continua, IA sempre rodando e radio Thread sempre ouvindo.
+     */
     const esp_pm_config_t pm_config = {
         .max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
-        .min_freq_mhz = 40,
-#if CONFIG_FREERTOS_USE_TICKLESS_IDLE
-        .light_sleep_enable = true,
-#endif
+        .min_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
+        .light_sleep_enable = false,
     };
     const esp_err_t err = esp_pm_configure(&pm_config);
     if (err != ESP_OK) {
@@ -114,71 +120,6 @@ static void power_management_init(void)
  * mantem a configuracao normal durante o sono: GPIO19 (alimentacao dos
  * sensores, NUNCA desliga), LED, I2C (21/22) e clock/WS do microfone (6/7).
  */
-/* =====================================================================
- *  PULSO PERIODICO NUM GPIO (TESTE)
- *  >>> DEFINA O PINO EM PULSE_GPIO <<<  (GPIO_NUM_NC = desligado)
- *  Gera um pulso de PULSE_WIDTH_MS:
- *   - na escuta em ciclos: junto de uma janela do microfone a cada 4
- *     (~17 s), quando o chip ja esta acordado (audio_ml_duty_window_hook);
- *   - na escuta continua: a cada PULSE_PERIOD_MS (o timer reinicia a cada
- *     pulso, entao nos ciclos ele nao dispara sozinho).
- *  O pino mantem o nivel no light sleep. Evite os pinos ja
- *  usados: 5/6/7 (I2S), 15 (LED), 19 (VCC sensores), 21/22 (I2C),
- *  12/13 (USB) e 8/9 (strapping).
- * ===================================================================== */
-#define PULSE_GPIO          GPIO_NUM_20  /* GPIO20 */
-#define PULSE_PERIOD_MS     20000        /* escuta continua: a cada 20 s */
-#define PULSE_WIDTH_MS      200          /* duracao do pulso           */
-#define PULSE_ACTIVE_LEVEL  1            /* 1 = pulso em nivel alto    */
-
-static TaskHandle_t s_pulse_task = NULL;
-
-/* Escuta em ciclos: pulso junto da janela do microfone (~17 s). */
-void audio_ml_duty_window_hook(void)
-{
-    if (s_pulse_task != NULL) {
-        xTaskNotifyGive(s_pulse_task);
-    }
-}
-
-static void pulse_task(void *arg)
-{
-    (void)arg;
-    const gpio_num_t pin = PULSE_GPIO;
-    esp_pm_lock_handle_t no_sleep = NULL;
-    esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "gpio_pulse", &no_sleep);
-
-    gpio_reset_pin(pin);
-    gpio_set_level(pin, !PULSE_ACTIVE_LEVEL);
-    gpio_set_direction(pin, GPIO_MODE_OUTPUT);
-    gpio_sleep_sel_dis(pin);   /* mantem o nivel durante o light sleep */
-    ESP_LOGW(TAG, "Pulso no GPIO%d: %d ms (ciclos: com o mic a cada 4 janelas; continua: %d ms)",
-             (int)pin, PULSE_WIDTH_MS, PULSE_PERIOD_MS);
-
-    while (1) {
-        /* Acorda pelo gancho da escuta em ciclos ou, sem ele, apos 20 s. */
-        (void)ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(PULSE_PERIOD_MS));
-        if (no_sleep != NULL) {
-            esp_pm_lock_acquire(no_sleep);   /* largura exata, sem dormir no meio */
-        }
-        gpio_set_level(pin, PULSE_ACTIVE_LEVEL);
-        gpio_set_level(GPIO_NUM_15, 1);          /* LED acende junto com o pulso */
-        vTaskDelay(pdMS_TO_TICKS(PULSE_WIDTH_MS));
-        gpio_set_level(pin, !PULSE_ACTIVE_LEVEL);
-
-        /* Apaga o LED, a menos que o risco esteja ativo (ai ele fica aceso). */
-        audio_ml_risk_status_t st = {0};
-        const bool risco = (audio_ml_get_risk_status(&st) == ESP_OK) && st.risk_active;
-        if (!risco) {
-            gpio_set_level(GPIO_NUM_15, 0);
-        }
-        if (no_sleep != NULL) {
-            esp_pm_lock_release(no_sleep);
-        }
-        (void)ulTaskNotifyTake(pdTRUE, 0);   /* descarta gancho que chegou durante o pulso */
-    }
-}
-
 static void keep_pins_in_sleep(void)
 {
     static const gpio_num_t pins[] = {GPIO_NUM_19, GPIO_NUM_15, GPIO_NUM_21, GPIO_NUM_22,
@@ -324,12 +265,6 @@ void app_main(void)
         ESP_LOGE(TAG, "Falha ao iniciar o teste de energia");
     }
 #endif
-
-    if (PULSE_GPIO != GPIO_NUM_NC) {
-        xTaskCreate(pulse_task, "gpio_pulse", 4096, NULL, 4, &s_pulse_task);
-    } else {
-        ESP_LOGW(TAG, "Pulso periodico desligado: defina PULSE_GPIO no main.c");
-    }
 
     ESP_LOGI(TAG, "Main finalizada (Tasks rodando).");
 }
