@@ -13,10 +13,10 @@ separadas.
 ## 1. Visão geral
 
 ```
-                 Thread (802.15.4)            Wi-Fi 5 GHz (rede de casa)
+                 Thread (802.15.4)            Wi-Fi (rede de casa)
  ┌─────────────┐   2.4 GHz    ┌──────────────────────────┐        ┌──────────────┐
  │  EnvSens C6 │ ───────────► │        Hub ESP32-C5      │ ◄────► │  App Flutter │
- │  sensores   │   MQTT       │ - líder da rede Thread   │  MQTT  │  PC (depois  │
+ │ líder Thread│   MQTT       │ - filho na rede Thread   │  MQTT  │  PC (depois  │
  │  IA áudio   │ ◄─────────── │ - broker MQTT            │        │  celular)    │
  │  IA ambiente│   comandos   │ - controle do ar (Gree)  │        └──────────────┘
  └─────────────┘              │ - regras/automação       │
@@ -44,24 +44,38 @@ age (ar, automações, rede, nuvem) é o C5. O app só mostra e manda pedidos.
 - IA de áudio sempre rodando (sem escuta em ciclos).
 - IA de ambiente embarcada (seção 6): entende temperatura, umidade e VOC,
   aprende o padrão da casa e publica *insights*.
-- Rede: a do C5 (`APP_TESTE_CASA 1`).
+- Rede: dataset `EnvSens-Casa` (`APP_TESTE_CASA 1`). **Próximo passo:**
+  virar FTD e liderar a rede (o C5 passa a ser filho).
 
-### 2.2 Hub ESP32-C5 (`Esp32_c5Router`)
-- **Thread:** forma e lidera a rede da casa (já funciona).
-- **Wi-Fi:** conecta na rede de casa em **5 GHz**. O 802.15.4 do Thread usa
-  2,4 GHz; com o Wi-Fi em 5 GHz os dois rádios do C5 deixam de disputar a
-  mesma faixa. É a principal vantagem do C5 de banda dupla aqui.
-- **Broker MQTT** (Mosquitto do ESP, já funciona): atende o C6 pelo Thread e o
-  app pelo Wi-Fi. Fica ligado o tempo todo, alimentado pela USB do PC.
+### 2.2 Hub ESP32-C5 (`Esp32_c5Router`, firmware `hub-0.1.0`)
+- **Wi-Fi:** estação na rede de casa. Banda configurável (`wifi banda
+  auto|5g|2g`); a rede de casa (CLARO) é só 2,4 GHz, canal 7. SSID e senha
+  ficam só no NVS do C5 (`wifi set`), nunca no código.
+- **Um rádio só:** Wi-Fi, BLE e Thread dividem o mesmo caminho de RF no
+  tempo, em 2,4 ou 5 GHz. Tabela de coexistência da Espressif: Wi-Fi + Thread
+  **End Device** = estável; Wi-Fi + Thread **Router/Leader** = instável.
+  Por isso o papel padrão do C5 é **filho** (SED, busca a cada 200 ms) e o
+  **C6 lidera a rede**. Enquanto o C6 não é atualizado: `thread papel lider`.
+- **Wi-Fi antes do Thread:** com o 802.15.4 ativo, a busca do Wi-Fi em
+  2,4 GHz não acha nenhuma rede (testado). O firmware liga o Thread só depois
+  do IP (ou de 30 s sem Wi-Fi) e pausa o Thread durante cada nova tentativa
+  de conexão do Wi-Fi.
+- **Broker MQTT** (mosquitto do ESP) em IPv4 `0.0.0.0:1883`. O mosquitto abre
+  socket IPv6 com `IPV6_V6ONLY`, então um repassador no hub escuta em
+  `[::]:1883` (Thread) e encaminha para `127.0.0.1:1883`. O C6 continua em
+  `mqtt://[fdca:5a00::c5]:1883`; o app usa `mqtt://<IP do hub>:1883`.
+- **Hora:** SNTP (`pool.ntp.org`, `a.st1.ntp.br`), fuso -03, publicada em
+  `hub/time`.
+- **`hub/status`** (retain, 30 s e a cada mudança): versão, uptime, Wi-Fi
+  (SSID, RSSI, canal, banda, IP), Thread (papel, estado, filhos), conexões.
+- **Console serial** (conector UART/CH340, COM8): `status`, `wifi set|banda|
+  scan|esquecer`, `thread papel filho|lider`, `ot ...`.
 - **Ar-condicionado Gree:** cliente do protocolo local da Gree (seção 5).
-- **Automação:** regras simples no próprio C5 (ex.: umidade alta → modo
-  desumidificar), configuráveis pelo app.
-- **Hora:** pega a hora por NTP pelo Wi-Fi e publica em `hub/time`, para
-  todos usarem hora real nos dados.
-- **Ponte para a nuvem:** repassa tópicos escolhidos para um broker na
-  internet, para o app funcionar fora de casa (seção 7).
-- **USB no PC:** energia e log. Pode servir também de canal de emergência
-  (configurar Wi-Fi pela serial).
+- **Automação:** regras simples no próprio C5, configuráveis pelo app.
+- **Ponte para a nuvem:** seção 7.
+- **USB no PC:** energia, log e gravação (MCP `esp-idf-c5` + MCP `serial`).
+  Ao abrir a porta UART por programa, soltar DTR/RTS, senão o circuito de
+  auto-reset segura o C5 em reset.
 
 ### 2.3 App Flutter (`envsens_app`)
 - Um código só para Windows, Linux, Android e iPhone.
@@ -98,7 +112,7 @@ JSON em UTF-8. Hora em `ts` (Unix, segundos) quando conhecida.
 | `envsens/<id>/config` | app | sim | 1 | limites, nome do cômodo, liga/desliga IA |
 | `ac/<id>/state` | C5 | sim | 1 | estado do ar (liga, modo, setpoint, ventilador, temp interna do ar) |
 | `ac/<id>/set` | app / C5 (regras) | não | 1 | comando (mesmos campos do state) |
-| `hub/status` | C5 (LWT) | sim | 1 | `online` / `offline`, versão, RSSI Wi-Fi |
+| `hub/status` | C5 | sim | 0 | versão, uptime, Wi-Fi, Thread, conexões (JSON) |
 | `hub/time` | C5 | sim | 0 | hora atual (a cada minuto) |
 | `hub/rules` | app | sim | 1 | regras de automação |
 
@@ -216,7 +230,8 @@ pelo app).
 - [x] Branch `develop/igor`: sem economia de bateria, rede de casa.
 - [ ] C6: contrato v2 (`envsens/<id>/...`), LWT `status`, mantendo os tópicos
       antigos em paralelo.
-- [ ] C5: Wi-Fi 5 GHz + NTP + broker acessível na rede de casa + `hub/status`.
+- [x] C5: Wi-Fi + NTP + broker (Wi-Fi e Thread) + `hub/status`/`hub/time` (15/12, testado na placa).
+- [ ] C6: virar líder da rede Thread (FTD); C5 volta para `thread papel filho`.
 - [ ] App Flutter: esqueleto Windows, conexão MQTT, painel ao vivo.
 - [ ] C6: IA de ambiente camadas 1–3.
 - [ ] Ar instalado: scan/bind Gree no C5, `ac/<id>/state` e `/set`.
