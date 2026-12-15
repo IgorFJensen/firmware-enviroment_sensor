@@ -21,6 +21,12 @@ extern "C" {
 #define MQTT_BROKER_IP   "fd6b:f925:aaf4:3710:2b7a:c448:24b3:235c"
 #endif
 
+/* Contrato MQTT v2 (docs/casa/arquitetura.md): id curto do comodo. */
+#ifndef ENVSENS_ID
+#define ENVSENS_ID "quarto"
+#endif
+#define MQTT_V2_PREFIX "envsens/" ENVSENS_ID
+
 void mqtt_app_start(void);
 bool mqtt_is_connected(void);
 
@@ -48,6 +54,12 @@ esp_err_t mqtt_publish_alert(
     size_t len,
     uint32_t timeout_ms,
     int *out_msg_id);
+
+/**
+ * Contrato v2: publica a leitura compacta em envsens/<id>/state (QoS 0, sem
+ * retain, sem esperar confirmacao). Os topicos antigos continuam em paralelo.
+ */
+esp_err_t mqtt_publish_state_v2(const char *payload, size_t len);
 
 #ifdef __cplusplus
 }

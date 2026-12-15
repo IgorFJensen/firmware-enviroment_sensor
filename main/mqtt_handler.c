@@ -5,6 +5,11 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 
+#include <stdlib.h>
+#include <string.h>
+#include <sys/time.h>
+#include <time.h>
+
 #include "esp_log.h"
 #include "mqtt_client.h"
 #include "system_init.h"
@@ -17,6 +22,12 @@ static const char *TAG = "MQTT_HANDLER";
 #define MQTT_CLIENT_ID   "esp32_thread"
 #define MQTT_STATE_TOPIC "sensors/data"
 #define MQTT_ALERT_TOPIC "sensors/alert"
+
+/* Contrato v2 */
+#define MQTT_V2_STATE_TOPIC  MQTT_V2_PREFIX "/state"
+#define MQTT_V2_ALERT_TOPIC  MQTT_V2_PREFIX "/alert"
+#define MQTT_V2_STATUS_TOPIC MQTT_V2_PREFIX "/status"
+#define MQTT_HUB_TIME_TOPIC  "hub/time"
 
 #define MQTT_CONNECTED_BIT     BIT0
 #define MQTT_PUBLISHED_BIT     BIT1
@@ -99,6 +110,9 @@ static void mqtt_event_handler(
         }
         set_connect_vote(false);
         ESP_LOGI(TAG, "Conectado ao Broker MQTT");
+        /* v2: presenca (o LWT troca para offline se a placa sumir) e hora do hub */
+        esp_mqtt_client_publish(s_mqtt_client, MQTT_V2_STATUS_TOPIC, "online", 0, 1, 1);
+        esp_mqtt_client_subscribe(s_mqtt_client, MQTT_HUB_TIME_TOPIC, 0);
         break;
 
     case MQTT_EVENT_DISCONNECTED:
@@ -117,6 +131,29 @@ static void mqtt_event_handler(
             xEventGroupSetBits(s_mqtt_events, MQTT_PUBLISHED_BIT);
         }
         ESP_LOGI(TAG, "Publicacao confirmada pelo broker: msg_id=%d", event->msg_id);
+        break;
+
+    case MQTT_EVENT_DATA:
+        /* hub/time: {"ts":1797000000,...} -> acerta o relogio (a placa nao tem SNTP). */
+        if (event->topic_len == (int)strlen(MQTT_HUB_TIME_TOPIC) &&
+            strncmp(event->topic, MQTT_HUB_TIME_TOPIC, event->topic_len) == 0 &&
+            event->data_len > 0 && event->data_len < 96) {
+            char buf[96];
+            memcpy(buf, event->data, event->data_len);
+            buf[event->data_len] = '\0';
+            const char *k = strstr(buf, "\"ts\":");
+            if (k != NULL) {
+                const long long ts = strtoll(k + 5, NULL, 10);
+                const time_t now = time(NULL);
+                if (ts > 1700000000LL && llabs(ts - (long long)now) > 2) {
+                    const struct timeval tv = { .tv_sec = (time_t)ts, .tv_usec = 0 };
+                    settimeofday(&tv, NULL);
+                    setenv("TZ", "<-03>3", 1);
+                    tzset();
+                    ESP_LOGI(TAG, "Relogio acertado pela hora do hub (ts=%lld)", ts);
+                }
+            }
+        }
         break;
 
     case MQTT_EVENT_ERROR:
@@ -168,6 +205,14 @@ void mqtt_app_start(void)
         .credentials.client_id = MQTT_CLIENT_ID,
         .credentials.authentication.password = MQTT_PASSWORD,
         .session.keepalive = 60,   /* develop/igor: ping normal, placa na tomada */
+        /* v2: se a placa sumir, o broker publica "offline" em envsens/<id>/status */
+        .session.last_will = {
+            .topic = MQTT_V2_STATUS_TOPIC,
+            .msg = "offline",
+            .msg_len = 0,
+            .qos = 1,
+            .retain = 1,
+        },
         /*
          * Reenvio de QoS 1 sem PUBACK. O padrao do esp-mqtt e 1 s, mas como
          * Sleepy End Device o PUBACK so chega no proximo poll (1 s): quase
@@ -347,6 +392,23 @@ esp_err_t mqtt_publish_alert(
     uint32_t timeout_ms,
     int *out_msg_id)
 {
-    return publish_serialized(
+    const esp_err_t err = publish_serialized(
         MQTT_ALERT_TOPIC, payload, len, timeout_ms, out_msg_id);
+    /* v2: mesmo alerta em envsens/<id>/alert (QoS 1, sem retain, sem esperar). */
+    if (s_mqtt_connected && s_mqtt_client != NULL && payload != NULL && len > 0U) {
+        esp_mqtt_client_enqueue(s_mqtt_client, MQTT_V2_ALERT_TOPIC, payload, (int)len, 1, 0, true);
+    }
+    return err;
+}
+
+esp_err_t mqtt_publish_state_v2(const char *payload, size_t len)
+{
+    if (payload == NULL || len == 0U) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!s_mqtt_connected || s_mqtt_client == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    const int id = esp_mqtt_client_enqueue(s_mqtt_client, MQTT_V2_STATE_TOPIC, payload, (int)len, 0, 0, true);
+    return id < 0 ? ESP_FAIL : ESP_OK;
 }

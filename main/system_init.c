@@ -9,6 +9,7 @@
 #include "openthread/logging.h"
 #include "openthread/tasklet.h"
 #include "openthread/thread.h"
+#include "openthread/thread_ftd.h"
 #include "openthread/link.h"
 #include "openthread/child_supervision.h"
 #include "openthread/ip6.h"
@@ -148,21 +149,24 @@ void thread_poll_fast(bool on)
 static void configure_end_device(otInstance *instance)
 {
     /*
-     * develop/igor: placa na tomada -> Minimal End Device com o radio sempre
-     * ouvindo (rx-on-when-idle). Sem polls: as mensagens do roteador (C5)
-     * chegam na hora e a placa percebe na hora se o pai sumir.
+     * develop/igor: placa na tomada -> dispositivo Thread COMPLETO (FTD),
+     * radio sempre ligado e apto a ser roteador/lider. Na rede da casa o
+     * EnvSens LIDERA: o hub C5 divide um radio so entre Wi-Fi e Thread e,
+     * pela tabela de coexistencia da Espressif, so e estavel como End Device.
+     * Sem lider na rede, o OpenThread promove esta placa a lider sozinho.
      */
     otLinkModeConfig mode = {0};
     mode.mRxOnWhenIdle = true;    /* radio sempre ligado */
-    mode.mDeviceType = false;     /* MTD: nao vira roteador */
+    mode.mDeviceType = true;      /* FTD: pode ser roteador/lider */
     mode.mNetworkData = true;     /* dados de rede completos */
 
     const otError e = otThreadSetLinkMode(instance, mode);
+    otThreadSetRouterEligible(instance, true);
     s_sed_ready = true;
     if (e != OT_ERROR_NONE) {
         ESP_LOGE("OT_INIT", "Falha configurando o modo Thread (%d)", (int)e);
     } else {
-        ESP_LOGI("OT_INIT", "Thread como Minimal End Device (radio sempre ouvindo)");
+        ESP_LOGI("OT_INIT", "Thread como FTD (pode liderar a rede; o hub C5 entra como filho)");
     }
 }
 

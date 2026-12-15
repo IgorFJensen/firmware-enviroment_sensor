@@ -830,6 +830,82 @@ static void print_burst_report(const burst_hist_t *m, const env_flags_t *f, int 
     printf(C_CYN LINE_EQ C_RST "\n");
 }
 
+
+/* ---------- Contrato MQTT v2 (docs/casa/arquitetura.md) ----------
+ * Leitura compacta em envsens/<id>/state, com indices fisicos (camada 1 da
+ * IA de ambiente): ponto de orvalho e indice de calor. */
+static float dew_point_c(float t, float rh)
+{
+    if (!is_valid(t) || !is_valid(rh) || rh <= 0.0f) {
+        return INVALID_F;
+    }
+    const float a = 17.62f, b = 243.12f;   /* Magnus (-45..60 C) */
+    const float g = logf(rh / 100.0f) + a * t / (b + t);
+    return b * g / (a - g);
+}
+
+static float heat_index_c(float t, float rh)
+{
+    if (!is_valid(t) || !is_valid(rh)) {
+        return INVALID_F;
+    }
+    if (t < 26.7f) {
+        return t;   /* abaixo de ~27 C o indice de calor ~= temperatura */
+    }
+    const float f = t * 9.0f / 5.0f + 32.0f;   /* Rothfusz (NOAA), em F */
+    const float hi = -42.379f + 2.04901523f * f + 10.14333127f * rh
+                     - 0.22475541f * f * rh - 0.00683783f * f * f
+                     - 0.05481717f * rh * rh + 0.00122874f * f * f * rh
+                     + 0.00085282f * f * rh * rh - 0.00000199f * f * f * rh * rh;
+    return (hi - 32.0f) * 5.0f / 9.0f;
+}
+
+static void publish_state_v2(const burst_hist_t *m, const env_flags_t *f)
+{
+    char ts_s[24], t_s[12], h_s[12], p_s[12], l_s[12], voc_s[12], nox_s[12], dew_s[12], hi_s[12];
+#define JN(buf, v, fmt) (is_valid(v) ? (snprintf(buf, sizeof buf, fmt, (double)(v)), buf) : "null")
+#define SP(v) (is_valid(v) ? (v) : 0.0f)
+    const time_t now = time(NULL);
+    if (now > 1700000000) {
+        snprintf(ts_s, sizeof ts_s, "%lld", (long long)now);
+    } else {
+        strcpy(ts_s, "null");   /* hora ainda nao veio do hub */
+    }
+    const float press_hpa = is_valid(m->press) ? m->press / 100.0f : INVALID_F;
+    char payload[640];
+    const int len = snprintf(payload, sizeof payload,
+        "{\"ts\":%s,\"up\":%" PRIu32 ",\"t\":%s,\"rh\":%s,\"p\":%s,\"lux\":%s,\"db\":%.1f,"
+        "\"voc\":%s,\"nox\":%s,\"dew\":%s,\"hi\":%s,"
+        "\"spec\":[%.0f,%.0f,%.0f,%.0f,%.0f,%.0f,%.0f,%.0f],\"clr\":%.0f,\"nir\":%.0f,"
+        "\"ai_audio\":{\"p\":%.3f,\"avg\":%.3f,\"risk\":%s},"
+        "\"flags\":{\"ok\":%s,\"t\":%s,\"rh\":%s,\"voc\":%s,\"nox\":%s,\"crit\":%s}}",
+        ts_s, (uint32_t)(esp_timer_get_time() / 1000000LL),
+        JN(t_s, m->temp, "%.2f"), JN(h_s, m->humid, "%.1f"), JN(p_s, press_hpa, "%.1f"),
+        JN(l_s, m->lux, "%.1f"), (double)m->mic_db,
+        JN(voc_s, m->voc, "%.0f"), JN(nox_s, m->nox, "%.0f"),
+        JN(dew_s, dew_point_c(m->temp, m->humid), "%.1f"),
+        JN(hi_s, heat_index_c(m->temp, m->humid), "%.1f"),
+        SP(m->f1), SP(m->f2), SP(m->f3), SP(m->f4), SP(m->f5), SP(m->f6), SP(m->f7), SP(m->f8),
+        SP(m->clear), SP(m->nir),
+        f->audio_valid ? f->audio.probability : 0.0f,
+        f->audio_valid ? f->audio.history_average : 0.0f,
+        f->audio_risk ? "true" : "false",
+        f->measurement_valid ? "true" : "false",
+        (f->temp_out_of_range || f->temp_variation) ? "true" : "false",
+        f->humidity_out_of_range ? "true" : "false",
+        f->voc_elevated ? "true" : "false",
+        f->nox_elevated ? "true" : "false",
+        f->critical ? "true" : "false");
+#undef JN
+#undef SP
+    if (len > 0 && (size_t)len < sizeof payload) {
+        const esp_err_t e = mqtt_publish_state_v2(payload, (size_t)len);
+        if (e != ESP_OK) {
+            ESP_LOGW(TAG, "v2: envsens/" ENVSENS_ID "/state nao enviado (%s)", esp_err_to_name(e));
+        }
+    }
+}
+
 /* true = confirmado pelo broker (QoS 1). age_s = idade da leitura (lote do ULP). */
 static bool publish_burst_mean(
     const burst_hist_t *m,
@@ -961,6 +1037,9 @@ static bool publish_burst_mean(
     int msg_id = -1;
     const esp_err_t err = mqtt_publish_sensor_data(payload, (size_t)len, MQTT_PUBLISH_TIMEOUT_MS, &msg_id);
     const int64_t dt_ms = (esp_timer_get_time() - t0) / 1000LL;
+
+    /* Contrato v2 em paralelo aos topicos antigos (QoS 0, nao bloqueia). */
+    publish_state_v2(m, f);
 
     if (err == ESP_OK) {
         printf(C_GRN "  MQTT: ciclo %" PRIu32 " enviado e confirmado" C_RST C_DIM
