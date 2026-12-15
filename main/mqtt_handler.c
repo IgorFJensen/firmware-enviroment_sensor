@@ -10,7 +10,19 @@
 #include <sys/time.h>
 #include <time.h>
 
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <unistd.h>
+
 #include "esp_log.h"
+#include "esp_openthread.h"
+#include "esp_openthread_lock.h"
+#include "openthread/ip6.h"
+#include "openthread/thread.h"
+#include "openthread/thread_ftd.h"
 #include "mqtt_client.h"
 #include "system_init.h"
 
@@ -176,6 +188,103 @@ static void mqtt_event_handler(
     }
 }
 
+
+/* ---------------- Descoberta do hub (broker) ----------------
+ * Com o EnvSens liderando a rede, o hub C5 e FILHO dele. Um filho so registra
+ * no pai UM endereco do prefixo mesh-local (o ML-EID, aleatorio); o endereco
+ * fixo fdca:5a00::c5 do hub nao e registrado e fica inalcancavel.
+ * Entao, quando o MQTT cai: tenta o endereco fixo e, se nao responder, testa
+ * os enderecos dos filhos na porta 1883 e usa o primeiro que aceitar TCP. */
+
+#define HUB_PORT 1883
+static char s_broker_uri[80] = MQTT_BROKER_URI;
+
+static bool probe_tcp6(const otIp6Address *a)
+{
+    int s = socket(AF_INET6, SOCK_STREAM, IPPROTO_TCP);
+    if (s < 0) {
+        return false;
+    }
+    fcntl(s, F_SETFL, fcntl(s, F_GETFL, 0) | O_NONBLOCK);
+    struct sockaddr_in6 to = { .sin6_family = AF_INET6, .sin6_port = htons(HUB_PORT) };
+    memcpy(&to.sin6_addr, a->mFields.m8, 16);
+    bool ok = false;
+    if (connect(s, (struct sockaddr *)&to, sizeof(to)) == 0) {
+        ok = true;
+    } else if (errno == EINPROGRESS) {
+        fd_set w;
+        FD_ZERO(&w);
+        FD_SET(s, &w);
+        struct timeval tv = { .tv_sec = 1, .tv_usec = 500000 };
+        if (select(s + 1, NULL, &w, NULL, &tv) > 0) {
+            int err = 0;
+            socklen_t l = sizeof(err);
+            getsockopt(s, SOL_SOCKET, SO_ERROR, &err, &l);
+            ok = (err == 0);
+        }
+    }
+    close(s);
+    return ok;
+}
+
+static bool find_hub(char *uri, size_t sz)
+{
+    otIp6Address cand[8];
+    int n = 0;
+    otIp6AddressFromString(MQTT_BROKER_IP, &cand[n++]);   /* fixo primeiro (hub lider) */
+
+    esp_openthread_lock_acquire(portMAX_DELAY);
+    otInstance *ot = esp_openthread_get_instance();
+    const otDeviceRole role = otThreadGetDeviceRole(ot);
+    if (role == OT_DEVICE_ROLE_LEADER || role == OT_DEVICE_ROLE_ROUTER) {
+        const uint16_t max = otThreadGetMaxAllowedChildren(ot);
+        for (uint16_t i = 0; i < max && n < 8; i++) {
+            otChildInfo ci;
+            if (otThreadGetChildInfoByIndex(ot, i, &ci) != OT_ERROR_NONE) {
+                continue;
+            }
+            otChildIp6AddressIterator it = OT_CHILD_IP6_ADDRESS_ITERATOR_INIT;
+            otIp6Address a;
+            while (n < 8 && otThreadGetChildNextIp6Address(ot, i, &it, &a) == OT_ERROR_NONE) {
+                cand[n++] = a;
+            }
+        }
+    }
+    esp_openthread_lock_release();
+
+    for (int i = 0; i < n; i++) {
+        if (probe_tcp6(&cand[i])) {
+            char s6[OT_IP6_ADDRESS_STRING_SIZE];
+            otIp6AddressToString(&cand[i], s6, sizeof s6);
+            snprintf(uri, sz, "mqtt://[%s]:%d", s6, HUB_PORT);
+            return true;
+        }
+    }
+    return false;
+}
+
+static void hub_finder_task(void *arg)
+{
+    (void)arg;
+    while (1) {
+        vTaskDelay(pdMS_TO_TICKS(10000));
+        if (s_mqtt_connected || s_mqtt_client == NULL) {
+            continue;
+        }
+        char uri[80];
+        if (find_hub(uri, sizeof uri)) {
+            if (strcmp(uri, s_broker_uri) != 0) {
+                strlcpy(s_broker_uri, uri, sizeof s_broker_uri);
+                esp_mqtt_client_set_uri(s_mqtt_client, s_broker_uri);
+                ESP_LOGW(TAG, "Hub encontrado em %s", s_broker_uri);
+            }
+            esp_mqtt_client_reconnect(s_mqtt_client);
+        } else {
+            ESP_LOGW(TAG, "Hub MQTT nao encontrado na rede Thread (tentando de novo)");
+        }
+    }
+}
+
 void mqtt_app_start(void)
 {
     if (s_mqtt_started) {
@@ -253,6 +362,7 @@ void mqtt_app_start(void)
     }
 
     s_mqtt_started = true;
+    xTaskCreate(hub_finder_task, "hub_finder", 4096, NULL, 3, NULL);
     ESP_LOGI(TAG, "Cliente iniciado: %s", MQTT_BROKER_URI);
 }
 
