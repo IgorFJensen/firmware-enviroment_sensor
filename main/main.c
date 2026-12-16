@@ -105,7 +105,9 @@ static void power_management_init(void)
      */
     const esp_pm_config_t pm_config = {
         .max_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
-        .min_freq_mhz = CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ,
+        /* develop/igor: CPU cai para 40 MHz quando ociosa (menos calor perto dos
+         * sensores). A inferencia da IA de audio segura 160 MHz com um PM lock. */
+        .min_freq_mhz = 40,
         .light_sleep_enable = false,
     };
     const esp_err_t err = esp_pm_configure(&pm_config);

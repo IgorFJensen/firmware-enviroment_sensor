@@ -36,6 +36,7 @@
 
 #include "mqtt_handler.h"
 #include "casa.h"
+#include "driver/temperature_sensor.h"
 #include "risk_alert.h"
 #include "stats_utils.h"
 #include "env_limits.h"
@@ -903,11 +904,30 @@ static float heat_index_c(float t, float rh)
     return (hi - 32.0f) * 5.0f / 9.0f;
 }
 
+/* Temperatura interna do chip: mostra quanto a placa esquenta (diagnostico
+ * de autoaquecimento dos sensores). */
+static temperature_sensor_handle_t s_tsens = NULL;
+
+static float chip_temp_c(void)
+{
+    if (s_tsens == NULL) {
+        temperature_sensor_config_t cfg = TEMPERATURE_SENSOR_CONFIG_DEFAULT(10, 80);
+        if (temperature_sensor_install(&cfg, &s_tsens) != ESP_OK ||
+            temperature_sensor_enable(s_tsens) != ESP_OK) {
+            s_tsens = NULL;
+            return INVALID_F;
+        }
+    }
+    float c = INVALID_F;
+    return temperature_sensor_get_celsius(s_tsens, &c) == ESP_OK ? c : INVALID_F;
+}
+
 static void publish_state_v2(const burst_hist_t *m, const env_flags_t *f)
 {
     if (!mqtt_is_connected()) {
         return;
     }
+    char tc_s[12];
     char ts_s[24], t_s[12], h_s[12], p_s[12], l_s[12], voc_s[12], nox_s[12], dew_s[12], hi_s[12];
 #define JN(buf, v, fmt) (is_valid(v) ? (snprintf(buf, sizeof buf, fmt, (double)(v)), buf) : "null")
 #define SP(v) (is_valid(v) ? (v) : 0.0f)
@@ -920,12 +940,13 @@ static void publish_state_v2(const burst_hist_t *m, const env_flags_t *f)
     const float press_hpa = is_valid(m->press) ? m->press / 100.0f : INVALID_F;
     char payload[640];
     const int len = snprintf(payload, sizeof payload,
-        "{\"ts\":%s,\"up\":%" PRIu32 ",\"t\":%s,\"rh\":%s,\"p\":%s,\"lux\":%s,\"db\":%.1f,"
+        "{\"ts\":%s,\"up\":%" PRIu32 ",\"tc\":%s,\"t\":%s,\"rh\":%s,\"p\":%s,\"lux\":%s,\"db\":%.1f,"
         "\"voc\":%s,\"nox\":%s,\"dew\":%s,\"hi\":%s,"
         "\"spec\":[%.0f,%.0f,%.0f,%.0f,%.0f,%.0f,%.0f,%.0f],\"clr\":%.0f,\"nir\":%.0f,"
         "\"ai_audio\":{\"p\":%.3f,\"avg\":%.3f,\"risk\":%s},"
         "\"flags\":{\"ok\":%s,\"t\":%s,\"rh\":%s,\"voc\":%s,\"nox\":%s,\"crit\":%s}}",
         ts_s, (uint32_t)(esp_timer_get_time() / 1000000LL),
+        JN(tc_s, chip_temp_c(), "%.1f"),
         JN(t_s, m->temp, "%.2f"), JN(h_s, m->humid, "%.1f"), JN(p_s, press_hpa, "%.1f"),
         JN(l_s, m->lux, "%.1f"), (double)m->mic_db,
         JN(voc_s, m->voc, "%.0f"), JN(nox_s, m->nox, "%.0f"),
