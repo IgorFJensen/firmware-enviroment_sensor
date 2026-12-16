@@ -240,3 +240,25 @@ pelo app).
 - [ ] Nuvem: ponte MQTT TLS + perfil remoto no app.
 - [ ] App no celular (Android primeiro).
 - [ ] IA camada 5 (TinyML) com os dados coletados.
+
+---
+
+## 9. Estado em 15/12/2026 (testado nas placas)
+
+- **C6** (`develop/igor`): lidera o Thread (FTD); `envsens/quarto/state` a cada 1 s
+  (só contrato v2; `sensors/*` saiu); alertas sem retain; **buffer offline** de 4 h
+  (médias de 10 s) enviado em `envsens/quarto/backlog` quando o hub volta;
+  **IA camadas 2–3** em `casa.c` → `envsens/quarto/insight`; **OTA** por
+  `envsens/quarto/ota {"url":...}`; partições ota_0/ota_1. Descobre o hub entre os
+  filhos do Thread (o filho só registra o ML-EID no pai).
+- **Hub C5** (`hub-0.2.0`): filho (poll 100 ms); Wi-Fi antes do Thread; broker IPv4 +
+  repassador IPv6; **histórico 24 h em RAM** (médias de 1 min, 28 KB; perdido se o
+  hub reiniciar) entregue em `hub/history/<id>` a pedido (`hub/history/get`);
+  **mDNS** `envsens-hub.local`; **OTA** em `http://envsens-hub.local:8070`
+  (`/ota/hub`, `/ota/c6` → repassa ao C6 pelo Thread em ~2 min). Memória livre ~26 KB.
+- **App Flutter** (`GitHub/envsens_app`, Windows): conecta em `envsens-hub.local`
+  (cai para o último IP), pede o histórico perdido, mescla backlog, mostra insights.
+- **Ferramentas no PC:** MCPs `serial`, `esp-idf-c5`, `esp-idf-c6`, `flutter`
+  (com `ota_hub`, `ota_c6`, `hub_info`); `GitHub/ota.bat hub|c6`.
+- **Pendente:** calibração de temperatura (autoaquecimento, ~32 °C lidos);
+  persistir o histórico do hub; nuvem; Android; ar Gree.
