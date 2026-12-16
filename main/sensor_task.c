@@ -537,6 +537,32 @@ static bool gas_index_ready(void)
     return (esp_timer_get_time() - first_us) >= (int64_t)GAS_INDEX_WARMUP_S * 1000000LL;
 }
 
+static void evaluate_flags(const burst_hist_t *m, env_flags_t *f);
+static void publish_state_v2(const burst_hist_t *m, const env_flags_t *f);
+
+/* develop/igor: contrato v2 a cada 1 s (media das 2 amostras de 500 ms). */
+static void publish_second_v2(const float *t, const float *h, const float *p, const float *lux,
+                              const float *mic, const float *voc, float f[10][BURST_SAMPLES], int i0)
+{
+    burst_hist_t sec = {0};
+    sec.temp   = mean_or_invalid(t + i0, 2);
+    sec.humid  = mean_or_invalid(h + i0, 2);
+    sec.press  = mean_or_invalid(p + i0, 2);
+    sec.lux    = mean_or_invalid(lux + i0, 2);
+    sec.mic_db = stats_mean_f(mic + i0, 2, INVALID_F);
+    sec.voc    = mean_or_invalid(voc + i0, 2);
+    sec.nox    = INVALID_F;
+    sec.f1 = mean_or_invalid(f[0] + i0, 2); sec.f2 = mean_or_invalid(f[1] + i0, 2);
+    sec.f3 = mean_or_invalid(f[2] + i0, 2); sec.f4 = mean_or_invalid(f[3] + i0, 2);
+    sec.f5 = mean_or_invalid(f[4] + i0, 2); sec.f6 = mean_or_invalid(f[5] + i0, 2);
+    sec.f7 = mean_or_invalid(f[6] + i0, 2); sec.f8 = mean_or_invalid(f[7] + i0, 2);
+    sec.clear = mean_or_invalid(f[8] + i0, 2);
+    sec.nir   = mean_or_invalid(f[9] + i0, 2);
+    env_flags_t fl;
+    evaluate_flags(&sec, &fl);
+    publish_state_v2(&sec, &fl);
+}
+
 static void execute_short_burst(int burst_index, int total_repeats, burst_hist_t *out)
 {
     float b_temp[BURST_SAMPLES], b_hum[BURST_SAMPLES];
@@ -637,6 +663,10 @@ static void execute_short_burst(int burst_index, int total_repeats, burst_hist_t
         (void)len;
         printf("%s\n", line);
 #endif
+
+        if ((s % 2) == 1 && mqtt_is_connected()) {
+            publish_second_v2(b_temp, b_hum, b_press, b_lux, b_mic, b_voc, b_f, s - 1);
+        }
 
         vTaskDelayUntil(&next_sample_tick, pdMS_TO_TICKS(SAMPLE_INTERVAL_MS));
     }
@@ -862,6 +892,9 @@ static float heat_index_c(float t, float rh)
 
 static void publish_state_v2(const burst_hist_t *m, const env_flags_t *f)
 {
+    if (!mqtt_is_connected()) {
+        return;
+    }
     char ts_s[24], t_s[12], h_s[12], p_s[12], l_s[12], voc_s[12], nox_s[12], dew_s[12], hi_s[12];
 #define JN(buf, v, fmt) (is_valid(v) ? (snprintf(buf, sizeof buf, fmt, (double)(v)), buf) : "null")
 #define SP(v) (is_valid(v) ? (v) : 0.0f)
@@ -901,7 +934,7 @@ static void publish_state_v2(const burst_hist_t *m, const env_flags_t *f)
     if (len > 0 && (size_t)len < sizeof payload) {
         const esp_err_t e = mqtt_publish_state_v2(payload, (size_t)len);
         if (e != ESP_OK) {
-            ESP_LOGW(TAG, "v2: envsens/" ENVSENS_ID "/state nao enviado (%s)", esp_err_to_name(e));
+            ESP_LOGD(TAG, "v2: envsens/" ENVSENS_ID "/state nao enviado (%s)", esp_err_to_name(e));
         }
     }
 }
@@ -1037,9 +1070,6 @@ static bool publish_burst_mean(
     int msg_id = -1;
     const esp_err_t err = mqtt_publish_sensor_data(payload, (size_t)len, MQTT_PUBLISH_TIMEOUT_MS, &msg_id);
     const int64_t dt_ms = (esp_timer_get_time() - t0) / 1000LL;
-
-    /* Contrato v2 em paralelo aos topicos antigos (QoS 0, nao bloqueia). */
-    publish_state_v2(m, f);
 
     if (err == ESP_OK) {
         printf(C_GRN "  MQTT: ciclo %" PRIu32 " enviado e confirmado" C_RST C_DIM
