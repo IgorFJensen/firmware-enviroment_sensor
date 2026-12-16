@@ -35,6 +35,7 @@
 #include "audio_ml.h"
 
 #include "mqtt_handler.h"
+#include "casa.h"
 #include "risk_alert.h"
 #include "stats_utils.h"
 #include "env_limits.h"
@@ -406,6 +407,7 @@ static void sensor_loop_task(void *pvParameters)
     if (s_economy) {
         ulp_sensor_loop();
     }
+    casa_init();
 
     while (1) {
         /* temp, humid, press, lux, mic, voc, nox, f1..f8, clear, nir */
@@ -433,12 +435,23 @@ static void sensor_loop_task(void *pvParameters)
             print_burst_report(&m, &flags, base_i + 1, BASE_REPEAT);
 
             /*
-             * Todas as 20 leituras deste burst ja terminaram. A task de
-             * sensores fica bloqueada aqui ate o QoS 1 ser confirmado, de
-             * forma que nenhuma nova transacao I2C comece durante o envio.
+             * develop/igor: sem o envio antigo (sensors/data) a cada 10 s, que
+             * pausava audio e sensores. A media de 10 s vai para a IA de
+             * ambiente e, com o hub fora, para o buffer offline.
              */
-            esp_task_wdt_reset();
-            publish_burst_mean(&m, &flags, base_i + 1, BASE_REPEAT, 0);
+            {
+                const time_t now = time(NULL);
+                const casa_sample_t cs = {
+                    .ts = now > 1700000000 ? (uint32_t)now : 0,
+                    .t = is_valid(m.temp) ? m.temp : NAN,
+                    .rh = is_valid(m.humid) ? m.humid : NAN,
+                    .p = is_valid(m.press) ? m.press / 100.0f : NAN,
+                    .lux = is_valid(m.lux) ? m.lux : NAN,
+                    .db = is_valid(m.mic_db) ? m.mic_db : NAN,
+                    .voc = is_valid(m.voc) ? m.voc : NAN,
+                };
+                casa_on_burst(&cs);
+            }
             esp_task_wdt_reset();
 
             // 3. Acumula para o ciclo longo (ignorando bursts sem dado)

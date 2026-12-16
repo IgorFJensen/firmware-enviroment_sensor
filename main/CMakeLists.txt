@@ -8,6 +8,7 @@ idf_component_register(
         "audio_ml.c"
         "risk_alert.c"
         "power_test.c"
+        "casa.c"
     INCLUDE_DIRS "."
 
 )

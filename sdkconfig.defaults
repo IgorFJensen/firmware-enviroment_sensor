@@ -53,3 +53,6 @@ CONFIG_OPENTHREAD_FTD=y
 CONFIG_IEEE802154_SLEEP_ENABLE=y
 CONFIG_ESP_PHY_MAC_BB_PD=y
 # end of EnvSens
+
+# develop/igor: OTA pela rede de casa (HTTP pelo hub)
+CONFIG_ESP_HTTPS_OTA_ALLOW_HTTP=y

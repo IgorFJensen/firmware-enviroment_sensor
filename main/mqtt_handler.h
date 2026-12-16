@@ -61,6 +61,9 @@ esp_err_t mqtt_publish_alert(
  */
 esp_err_t mqtt_publish_state_v2(const char *payload, size_t len);
 
+/** Publica em envsens/<id>/<sub> sem esperar confirmacao (enfileira). */
+esp_err_t mqtt_publish_v2(const char *sub, const char *payload, size_t len, int qos);
+
 #ifdef __cplusplus
 }
 #endif

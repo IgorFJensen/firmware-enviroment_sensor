@@ -18,6 +18,8 @@
 #include <unistd.h>
 
 #include "esp_log.h"
+#include "esp_https_ota.h"
+#include "esp_system.h"
 #include "esp_openthread.h"
 #include "esp_openthread_lock.h"
 #include "openthread/ip6.h"
@@ -33,13 +35,15 @@ static const char *TAG = "MQTT_HANDLER";
 #define MQTT_PASSWORD    "teste"
 #define MQTT_CLIENT_ID   "esp32_thread"
 #define MQTT_STATE_TOPIC "sensors/data"
-#define MQTT_ALERT_TOPIC "sensors/alert"
+/* develop/igor: so o contrato v2 (os topicos sensors/... sairam) */
+#define MQTT_ALERT_TOPIC MQTT_V2_PREFIX "/alert"
 
 /* Contrato v2 */
 #define MQTT_V2_STATE_TOPIC  MQTT_V2_PREFIX "/state"
 #define MQTT_V2_ALERT_TOPIC  MQTT_V2_PREFIX "/alert"
 #define MQTT_V2_STATUS_TOPIC MQTT_V2_PREFIX "/status"
 #define MQTT_HUB_TIME_TOPIC  "hub/time"
+#define MQTT_V2_OTA_TOPIC    MQTT_V2_PREFIX "/ota"
 
 #define MQTT_CONNECTED_BIT     BIT0
 #define MQTT_PUBLISHED_BIT     BIT1
@@ -98,6 +102,45 @@ static bool was_acked(int msg_id)
     return found;
 }
 
+/* ---------------- OTA pela rede ----------------
+ * O hub repassa o firmware (http://[hub]:8070/c6.bin). Progresso e resultado
+ * em envsens/<id>/ota/status. */
+static char s_ota_url[160];
+static volatile bool s_ota_running = false;
+
+static void ota_status(const char *msg)
+{
+    if (s_mqtt_client != NULL && s_mqtt_connected) {
+        esp_mqtt_client_enqueue(s_mqtt_client, MQTT_V2_OTA_TOPIC "/status", msg, 0, 1, 0, true);
+    }
+    ESP_LOGW(TAG, "OTA: %s", msg);
+}
+
+static void ota_task(void *arg)
+{
+    (void)arg;
+    char msg[200];
+    snprintf(msg, sizeof msg, "{\"state\":\"start\",\"url\":\"%s\"}", s_ota_url);
+    ota_status(msg);
+    esp_http_client_config_t http = {
+        .url = s_ota_url,
+        .timeout_ms = 20000,
+        .keep_alive_enable = true,
+        .buffer_size = 2048,
+    };
+    esp_https_ota_config_t cfg = { .http_config = &http };
+    const esp_err_t err = esp_https_ota(&cfg);
+    if (err == ESP_OK) {
+        ota_status("{\"state\":\"ok\",\"msg\":\"reiniciando\"}");
+        vTaskDelay(pdMS_TO_TICKS(1500));
+        esp_restart();
+    }
+    snprintf(msg, sizeof msg, "{\"state\":\"error\",\"err\":\"%s\"}", esp_err_to_name(err));
+    ota_status(msg);
+    s_ota_running = false;
+    vTaskDelete(NULL);
+}
+
 static void mqtt_event_handler(
     void *handler_args,
     esp_event_base_t base,
@@ -125,6 +168,7 @@ static void mqtt_event_handler(
         /* v2: presenca (o LWT troca para offline se a placa sumir) e hora do hub */
         esp_mqtt_client_publish(s_mqtt_client, MQTT_V2_STATUS_TOPIC, "online", 0, 1, 1);
         esp_mqtt_client_subscribe(s_mqtt_client, MQTT_HUB_TIME_TOPIC, 0);
+        esp_mqtt_client_subscribe(s_mqtt_client, MQTT_V2_OTA_TOPIC, 1);
         break;
 
     case MQTT_EVENT_DISCONNECTED:
@@ -146,6 +190,28 @@ static void mqtt_event_handler(
         break;
 
     case MQTT_EVENT_DATA:
+        /* envsens/<id>/ota: {"url":"http://..."} -> atualiza o firmware pela rede */
+        if (event->topic_len == (int)strlen(MQTT_V2_OTA_TOPIC) &&
+            strncmp(event->topic, MQTT_V2_OTA_TOPIC, event->topic_len) == 0 &&
+            event->data_len > 10 && event->data_len < 200) {
+            char buf[200];
+            memcpy(buf, event->data, event->data_len);
+            buf[event->data_len] = '\0';
+            const char *k = strstr(buf, "\"url\":\"");
+            if (k != NULL) {
+                k += 7;
+                const char *e = strchr(k, '"');
+                if (e != NULL && (size_t)(e - k) < sizeof s_ota_url) {
+                    memcpy(s_ota_url, k, e - k);
+                    s_ota_url[e - k] = '\0';
+                    if (!s_ota_running) {
+                        s_ota_running = true;
+                        xTaskCreate(ota_task, "ota", 8192, NULL, 4, NULL);
+                    }
+                }
+            }
+            break;
+        }
         /* hub/time: {"ts":1797000000,...} -> acerta o relogio (a placa nao tem SNTP). */
         if (event->topic_len == (int)strlen(MQTT_HUB_TIME_TOPIC) &&
             strncmp(event->topic, MQTT_HUB_TIME_TOPIC, event->topic_len) == 0 &&
@@ -504,10 +570,6 @@ esp_err_t mqtt_publish_alert(
 {
     const esp_err_t err = publish_serialized(
         MQTT_ALERT_TOPIC, payload, len, timeout_ms, out_msg_id);
-    /* v2: mesmo alerta em envsens/<id>/alert (QoS 1, sem retain, sem esperar). */
-    if (s_mqtt_connected && s_mqtt_client != NULL && payload != NULL && len > 0U) {
-        esp_mqtt_client_enqueue(s_mqtt_client, MQTT_V2_ALERT_TOPIC, payload, (int)len, 1, 0, true);
-    }
     return err;
 }
 
@@ -521,4 +583,18 @@ esp_err_t mqtt_publish_state_v2(const char *payload, size_t len)
     }
     const int id = esp_mqtt_client_enqueue(s_mqtt_client, MQTT_V2_STATE_TOPIC, payload, (int)len, 0, 0, true);
     return id < 0 ? ESP_FAIL : ESP_OK;
+}
+
+esp_err_t mqtt_publish_v2(const char *sub, const char *payload, size_t len, int qos)
+{
+    if (sub == NULL || payload == NULL || len == 0U) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!s_mqtt_connected || s_mqtt_client == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    char topic[64];
+    snprintf(topic, sizeof topic, MQTT_V2_PREFIX "/%s", sub);
+    return esp_mqtt_client_enqueue(s_mqtt_client, topic, payload, (int)len, qos, 0, true) < 0
+               ? ESP_FAIL : ESP_OK;
 }
