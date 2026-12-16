@@ -459,7 +459,7 @@ static esp_err_t publish_and_wait_inner(
         payload,
         (int)len,
         1,
-        1);
+        0);   /* sem retain: alerta antigo nao reaparece quando o app conecta */
 
     if (out_msg_id != NULL) {
         *out_msg_id = msg_id;
